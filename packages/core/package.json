@@ -1,0 +1,20 @@
+{
+  "name": "@nexusvend/core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/money.js",
+  "types": "./src/money.ts",
+  "exports": {
+    "./money": {
+      "types": "./src/money.ts",
+      "import": "./dist/money.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint src",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@nexusvend/schemas",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/env.js",
+  "types": "./src/env.ts",
+  "exports": {
+    ".": {
+      "types": "./src/env.ts",
+      "import": "./dist/env.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint src",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  }
+}

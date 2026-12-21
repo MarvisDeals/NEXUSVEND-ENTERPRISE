@@ -1,0 +1,64 @@
+{
+  "info": {
+    "_postman_id": "d72c1a42-67d0-4a10-a8f1-9e9a23f31a11",
+    "name": "NexusVend Enterprise",
+    "description": "NexusVend Section 1 API verification collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/health",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "health"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "",
+              "const body = pm.response.json();",
+              "",
+              "pm.test('Body status equals ok', function () {",
+              "    pm.expect(body.status).to.eql('ok');",
+              "});",
+              "",
+              "pm.test('Body time is a valid ISO date', function () {",
+              "    pm.expect(body.time).to.be.a('string');",
+              "    pm.expect(Number.isNaN(Date.parse(body.time))).to.eql(false);",
+              "    pm.expect(new Date(body.time).toISOString()).to.eql(body.time);",
+              "});",
+              "",
+              "pm.test('Cache-Control contains no-store', function () {",
+              "    const cacheControl = pm.response.headers.get('Cache-Control') || '';",
+              "    pm.expect(cacheControl.toLowerCase()).to.include('no-store');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    }
+  ]
+}
