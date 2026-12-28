@@ -17,6 +17,10 @@
     "./auth-policy": {
       "types": "./src/auth-policy.ts",
       "import": "./dist/auth-policy.js"
+    },
+    "./ledger-rules": {
+      "types": "./src/ledger-rules.ts",
+      "import": "./dist/ledger-rules.js"
     }
   },
   "scripts": {
