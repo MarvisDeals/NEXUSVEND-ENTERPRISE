@@ -611,7 +611,7 @@ describe("populated-database migration safety", () => {
           held_after_kobo,
           idempotency_key
         )
-        VALUES ($1, 'credit', 1_000, 1_000, 0, 'fixture-credit')
+        VALUES ($1, 'credit', 1000, 1000, 0, 'fixture-credit')
       `,
       [walletId]
     );
