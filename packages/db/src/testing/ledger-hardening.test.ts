@@ -201,6 +201,17 @@ afterAll(async () => {
   await pool.end();
 });
 
+describe("migration registration", () => {
+  it("records migration 003 after the database test setup applies it", async () => {
+    const result = await client.query<{ name: string }>(
+      "SELECT name FROM schema_migrations WHERE name = $1",
+      ["003_ledger_hardening.sql"]
+    );
+
+    expect(result.rowCount).toBe(1);
+  });
+});
+
 describe("ledger sequence", () => {
   it("generates increasing sequence values for entries in one wallet", async () => {
     const walletId = await createWallet();
@@ -559,7 +570,7 @@ describe("populated-database migration safety", () => {
           balance_kobo,
           held_kobo
         )
-        VALUES ($1, 1_000, 100)
+        VALUES ($1, 1000, 100)
         RETURNING id
       `,
       [userId]
@@ -650,7 +661,7 @@ describe("populated-database migration safety", () => {
           held_after_kobo,
           idempotency_key
         )
-        VALUES ($1, 'credit', 1, 1_001, 100, 'fixture-after-migration')
+        VALUES ($1, 'credit', 1, 1001, 100, 'fixture-after-migration')
         RETURNING seq::text
       `,
       [walletId]
