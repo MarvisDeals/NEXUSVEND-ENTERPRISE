@@ -1,13 +1,17 @@
 
 import {
+  bigint,
+  check,
   index,
+  integer,
   pgTable,
   text,
   timestamp,
   unique,
-  uuid,
-  bigint
+  uuid
 } from "drizzle-orm/pg-core";
+
+import { sql } from "drizzle-orm";
 
 export const users = pgTable(
   "users",
@@ -183,9 +187,158 @@ export const ledgerEntries = pgTable(
   ]
 );
 
+export const otpChallenges = pgTable(
+  "otp_challenges",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .defaultRandom(),
+
+    phone: text("phone")
+      .notNull(),
+
+    codeHash: text("code_hash")
+      .notNull(),
+
+    ipHash: text("ip_hash"),
+
+    createdAt: timestamp("created_at", {
+      withTimezone: true,
+      mode: "date"
+    })
+      .notNull()
+      .defaultNow(),
+
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date"
+    })
+      .notNull(),
+
+    attempts: integer("attempts")
+      .notNull()
+      .default(0),
+
+    maxAttempts: integer("max_attempts")
+      .notNull()
+      .default(5),
+
+    consumedAt: timestamp("consumed_at", {
+      withTimezone: true,
+      mode: "date"
+    })
+  },
+  (table) => [
+    index("otp_challenges_phone_created_at_idx")
+      .on(table.phone, table.createdAt),
+
+    index("otp_challenges_ip_hash_created_at_idx")
+      .on(table.ipHash, table.createdAt)
+      .where(sql`${table.ipHash} IS NOT NULL`),
+
+    check(
+      "otp_challenges_phone_e164_check",
+      sql`${table.phone} ~ '^\\+[1-9][0-9]{7,14}$'`
+    ),
+
+    check(
+      "otp_challenges_code_hash_check",
+      sql`${table.codeHash} ~ '^[0-9a-f]{64}$'`
+    ),
+
+    check(
+      "otp_challenges_ip_hash_check",
+      sql`${table.ipHash} IS NULL OR ${table.ipHash} ~ '^[0-9a-f]{64}$'`
+    ),
+
+    check(
+      "otp_challenges_expiry_check",
+      sql`${table.expiresAt} > ${table.createdAt}`
+    ),
+
+    check(
+      "otp_challenges_attempts_nonnegative_check",
+      sql`${table.attempts} >= 0`
+    ),
+
+    check(
+      "otp_challenges_max_attempts_positive_check",
+      sql`${table.maxAttempts} > 0`
+    ),
+
+    check(
+      "otp_challenges_attempts_limit_check",
+      sql`${table.attempts} <= ${table.maxAttempts}`
+    )
+  ]
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .defaultRandom(),
+
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, {
+        onDelete: "restrict"
+      }),
+
+    tokenHash: text("token_hash")
+      .notNull(),
+
+    clientType: text("client_type")
+      .notNull(),
+
+    createdAt: timestamp("created_at", {
+      withTimezone: true,
+      mode: "date"
+    })
+      .notNull()
+      .defaultNow(),
+
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "date"
+    })
+      .notNull(),
+
+    revokedAt: timestamp("revoked_at", {
+      withTimezone: true,
+      mode: "date"
+    })
+  },
+  (table) => [
+    unique("sessions_token_hash_key")
+      .on(table.tokenHash),
+
+    index("sessions_user_id_idx")
+      .on(table.userId),
+
+    check(
+      "sessions_token_hash_check",
+      sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`
+    ),
+
+    check(
+      "sessions_client_type_check",
+      sql`${table.clientType} IN ('web', 'mobile')`
+    ),
+
+    check(
+      "sessions_expiry_check",
+      sql`${table.expiresAt} > ${table.createdAt}`
+    )
+  ]
+);
+
 export const databaseSchema = {
   users,
   wallets,
   walletHolds,
-  ledgerEntries
+  ledgerEntries,
+  otpChallenges,
+  sessions
 };

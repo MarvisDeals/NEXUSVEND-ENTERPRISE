@@ -9,6 +9,14 @@
     "./money": {
       "types": "./src/money.ts",
       "import": "./dist/money.js"
+    },
+    "./phone": {
+      "types": "./src/phone.ts",
+      "import": "./dist/phone.js"
+    },
+    "./auth-policy": {
+      "types": "./src/auth-policy.ts",
+      "import": "./dist/auth-policy.js"
     }
   },
   "scripts": {

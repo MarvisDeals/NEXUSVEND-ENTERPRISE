@@ -38,6 +38,7 @@ The project uses a pnpm monorepo architecture with TypeScript.
 - packages/schemas: Environment validation and shared schemas
 - packages/core: Pure business logic
 - packages/db: PostgreSQL, Drizzle schema and SQL migrations
+- packages/services: Application services, including authentication
 - postman: API testing collection
 
 ## Prerequisites
@@ -74,22 +75,46 @@ Install dependencies:
 
 ## Environment Configuration
 
+The web application and database tooling use separate environment files.
+
+### Web application environment
+
 Copy the web example:
 
     copy apps\web\.env.example apps\web\.env.local
 
-The web application uses:
+The web application requires:
 
     NODE_ENV=development
     APP_URL=http://localhost:3000
+    DATABASE_URL=postgresql://postgres:YOUR_LOCAL_PASSWORD@localhost:5432/nexusvend_dev
+    AUTH_SECRET=YOUR_GENERATED_SECRET
+    OTP_DELIVERY=dev_outbox
 
-The database has a separate environment configuration.
+Generate a secure AUTH_SECRET using Windows CMD:
+
+    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+
+Use the generated value for AUTH_SECRET.
+
+Requirements:
+
+- AUTH_SECRET must contain at least 32 characters.
+- DATABASE_URL must point to the intended PostgreSQL database.
+- OTP_DELIVERY currently supports dev_outbox.
+- dev_outbox is permitted only when NODE_ENV is development.
+- Never commit .env.local.
+- Never expose AUTH_SECRET or database credentials.
+
+If the PostgreSQL password contains reserved URL characters, percent-encode them in DATABASE_URL.
+
+### Database tooling environment
+
+Copy the database example:
 
     copy packages\db\.env.example packages\db\.env.local
 
 Edit packages/db/.env.local in Visual Studio Code.
-
-Replace YOUR_LOCAL_PASSWORD with your actual local PostgreSQL password.
 
 The database variables are:
 
@@ -97,7 +122,11 @@ The database variables are:
 
     TEST_DATABASE_URL=postgresql://postgres:YOUR_LOCAL_PASSWORD@localhost:5432/nexusvend_test
 
-Never commit .env.local.
+DIRECT_URL selects the database used by the migration runner.
+
+TEST_DATABASE_URL selects the database used by database integration tests.
+
+Never commit environment files.
 
 ## Development
 
@@ -133,19 +162,43 @@ Database integration tests require the local nexusvend_test database.
 
 ## Postman API Testing
 
-1. Start the web application.
-2. Open Postman.
-3. Import postman/nexusvend.postman_collection.json.
-4. Open the NexusVend collection.
-5. Ensure baseUrl is http://localhost:3000.
-6. Run the Health check request.
+Import:
 
-The collection checks:
+    postman/nexusvend.postman_collection.json
 
-- HTTP status is 200.
-- Response status is ok.
-- Response time is a valid ISO date.
-- Cache-Control contains no-store.
+The collection contains:
+
+- Health check
+- 01 Automated authentication tests
+- 02 Manual web authentication
+- 03 Manual mobile authentication
+
+Set the collection variables:
+
+| Variable | Default |
+|---|---|
+| baseUrl | http://localhost:3000 |
+| phone | 08012345678 |
+| otpCode | Empty |
+| sessionToken | Empty |
+| automatedUnauthenticatedBody | Empty |
+
+Run the Health check first.
+
+The automated authentication folder tests invalid phone input, missing request body, invalid OTP format, unauthenticated access, invalid Bearer credentials and unauthenticated logout.
+
+The manual web folder tests OTP delivery, resend cooldown, invalid OTP, successful verification, cookie authentication, OTP reuse rejection and logout.
+
+The manual mobile folder tests OTP delivery, mobile verification, Bearer authentication and mobile logout.
+
+For manual OTP tests:
+
+1. Request an OTP.
+2. Read the OTP from the development outbox.
+3. Set the collection variable otpCode.
+4. Run the verification request.
+
+Do not print OTPs, session tokens, phone numbers or secrets in Postman console scripts.
 
 ## Database (Section 2)
 
@@ -233,16 +286,27 @@ The migration command is:
 
 It builds the database package and executes the hand-written SQL migration runner.
 
-Expected first execution:
+The migration runner applies pending migrations in order.
+
+Current migrations:
+
+    001_initial.sql
+    002_auth.sql
+
+The Section 2 migration created the original application tables.
+
+The Section 3 migration adds:
+
+- otp_challenges
+- sessions
+
+After the Section 3 migration has been applied, the database should report:
 
     Successfully applied migrations:
-    - 001_initial.sql
+    - 002_auth.sql
     Applied migrations: 1
 
-Running the command again:
-
-    Database is already up to date.
-    Applied migrations: 0
+Running the command again when the database is up to date should not reapply existing migrations.
 
 The migration runner is forward-only.
 
@@ -250,8 +314,8 @@ Never edit an already-applied migration.
 
 Future schema changes must create new numbered SQL files:
 
-    002_next_change.sql
-    003_another_change.sql
+    003_next_change.sql
+    004_another_change.sql
 
 Each new migration must also update packages/db/src/schema.ts to match the database schema.
 
@@ -289,6 +353,226 @@ Later, when we deliberately configure the production database, DIRECT_URL will u
 Do not substitute a Supabase pooler URL without an explicit architectural decision.
 
 No Supabase credentials belong in this repository.
+
+## Authentication (Section 3)
+
+### Overview
+
+Section 3 implements phone-number OTP authentication.
+
+The authentication system supports:
+
+- Web clients using secure HTTP-only session cookies.
+- Mobile clients using Bearer session tokens.
+- Nigerian phone-number normalization.
+- OTP request rate limiting.
+- OTP verification and attempt limits.
+- Session creation, authentication and revocation.
+- Development OTP delivery through a local outbox.
+
+Authentication logic lives in packages/services.
+
+Pure phone and authentication policy functions live in packages/core.
+
+Environment validation lives in packages/schemas.
+
+PostgreSQL persistence lives in packages/db.
+
+Next.js API handlers live in apps/web.
+
+### Phone-number format
+
+Nigerian phone numbers are normalized to E.164 format.
+
+Example:
+
+    08012345678
+
+becomes:
+
+    +2348012345678
+
+Supported input formats include:
+
+- 08012345678
+- 2348012345678
+- +2348012345678
+
+Invalid numbers are rejected.
+
+### OTP policy
+
+The current authentication policy defines:
+
+| Policy | Value |
+|---|---:|
+| OTP length | 6 digits |
+| OTP validity | 300 seconds |
+| Maximum verification attempts | 5 |
+| Resend cooldown | 60 seconds |
+| Maximum requests per phone per hour | 5 |
+| Maximum requests per IP per hour | 20 |
+| Session lifetime | 30 days |
+
+Only the most recent OTP challenge for a phone number can be verified.
+
+OTP codes are not stored as plaintext in the database.
+
+The database stores an HMAC-SHA256 hash of the challenge data.
+
+### Development OTP delivery
+
+The current delivery provider is:
+
+    OTP_DELIVERY=dev_outbox
+
+This provider is intended only for local development.
+
+After a successful OTP request, the latest OTP is written to:
+
+    .dev-outbox\last-otp.txt
+
+The file is overwritten when a new OTP is issued.
+
+Read it from Windows CMD:
+
+    type .dev-outbox\last-otp.txt
+
+The development outbox refuses to operate outside development mode.
+
+Do not use this delivery provider in production.
+
+No SMS provider is configured in this section.
+
+### Authentication API
+
+#### Request OTP
+
+    POST /api/auth/otp/request
+
+Request body:
+
+    {
+      "phone": "08012345678"
+    }
+
+Successful response:
+
+    HTTP 202
+
+    {
+      "status": "sent"
+    }
+
+The response does not expose the OTP.
+
+Rate-limited requests return HTTP 429 and a Retry-After header.
+
+#### Verify OTP
+
+    POST /api/auth/otp/verify
+
+Request body for web:
+
+    {
+      "phone": "08012345678",
+      "code": "123456",
+      "clientType": "web"
+    }
+
+Successful web verification returns the user and sets an HTTP-only session cookie.
+
+The session token is not returned in the web response body.
+
+Request body for mobile:
+
+    {
+      "phone": "08012345678",
+      "code": "123456",
+      "clientType": "mobile"
+    }
+
+Successful mobile verification returns the user, session token and expiry date.
+
+Mobile authentication uses the returned token as a Bearer token.
+
+Invalid, expired, consumed or exhausted OTP challenges return the same authentication failure response.
+
+#### Get authenticated user
+
+    GET /api/auth/me
+
+Web clients authenticate using the session cookie.
+
+Mobile clients authenticate using:
+
+    Authorization: Bearer SESSION_TOKEN
+
+Successful response contains the authenticated user's information.
+
+#### Logout
+
+    POST /api/auth/logout
+
+Web clients use their session cookie.
+
+Mobile clients use their Bearer token.
+
+Successful logout revokes the session.
+
+A revoked session cannot authenticate again.
+
+### Session security
+
+Web session cookies use:
+
+- HttpOnly
+- SameSite=Lax
+- Path=/
+- Absolute expiry
+- Secure when APP_URL uses HTTPS
+- The __Host- cookie prefix when Secure is enabled
+
+Mobile sessions use Bearer tokens.
+
+Only token hashes are stored in the database.
+
+The raw session token is returned to mobile clients only during successful mobile verification.
+
+### Client IP handling
+
+The API uses x-vercel-forwarded-for as its supported client IP header.
+
+Only a single valid IP address is accepted.
+
+The API does not trust x-forwarded-for or x-real-ip.
+
+Production deployment must use the expected Vercel ingress configuration for this IP-based rate limiting to be meaningful.
+
+Requests without a valid supported IP still receive phone-based rate limiting.
+
+### Authentication database tables
+
+Section 3 adds:
+
+- otp_challenges: stores OTP challenge hashes, expiry, attempt count and consumption state.
+- sessions: stores session token hashes, client type, expiry and revocation state.
+
+OTP challenge and session records are mutable according to their lifecycle.
+
+The append-only financial ledger rules do not apply to these authentication tables.
+
+### Authentication security principles
+
+- Never store plaintext OTP codes in PostgreSQL.
+- Never log OTP codes or session tokens.
+- Never log full phone numbers.
+- Never expose AUTH_SECRET.
+- Never expose DATABASE_URL.
+- Use validated environment variables.
+- Keep session tokens private.
+- Do not use development OTP delivery in production.
+- Do not weaken tests to bypass authentication failures.
 
 ## Continuous Integration
 

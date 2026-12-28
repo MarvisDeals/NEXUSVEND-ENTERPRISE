@@ -1,3 +1,4 @@
+
 export type EnvSource = Record<string, string | undefined>;
 
 export type NodeEnvironment =
@@ -5,9 +6,14 @@ export type NodeEnvironment =
   | "test"
   | "production";
 
+export type OtpDelivery = "dev_outbox";
+
 export interface ParsedEnv {
   NODE_ENV: NodeEnvironment;
   APP_URL: string;
+  DATABASE_URL: string;
+  AUTH_SECRET: string;
+  OTP_DELIVERY: OtpDelivery;
 }
 
 interface ValidationIssue {
@@ -33,11 +39,32 @@ export class EnvValidationError extends Error {
   }
 }
 
+function isValidDatabaseUrl(value: string): boolean {
+  try {
+    const parsedUrl = new URL(value);
+
+    const validProtocol =
+      parsedUrl.protocol === "postgres:" ||
+      parsedUrl.protocol === "postgresql:";
+
+    return (
+      validProtocol &&
+      parsedUrl.hostname.length > 0 &&
+      parsedUrl.pathname.length > 1
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function parseEnv(source: EnvSource): ParsedEnv {
   const issues: ValidationIssue[] = [];
 
   const nodeEnv = source["NODE_ENV"];
   const appUrl = source["APP_URL"];
+  const databaseUrl = source["DATABASE_URL"];
+  const authSecret = source["AUTH_SECRET"];
+  const otpDelivery = source["OTP_DELIVERY"];
 
   const allowedEnvironments: readonly string[] = [
     "development",
@@ -83,12 +110,56 @@ export function parseEnv(source: EnvSource): ParsedEnv {
     }
   }
 
+  if (!databaseUrl) {
+    issues.push({
+      variable: "DATABASE_URL",
+      reason: "is required"
+    });
+  } else if (!isValidDatabaseUrl(databaseUrl)) {
+    issues.push({
+      variable: "DATABASE_URL",
+      reason: "must be a valid PostgreSQL URL with a hostname and database name"
+    });
+  }
+
+  if (!authSecret) {
+    issues.push({
+      variable: "AUTH_SECRET",
+      reason: "is required"
+    });
+  } else if (authSecret.length < 32) {
+    issues.push({
+      variable: "AUTH_SECRET",
+      reason: "must contain at least 32 characters"
+    });
+  }
+
+  if (!otpDelivery) {
+    issues.push({
+      variable: "OTP_DELIVERY",
+      reason: "is required"
+    });
+  } else if (otpDelivery !== "dev_outbox") {
+    issues.push({
+      variable: "OTP_DELIVERY",
+      reason: "must be dev_outbox"
+    });
+  } else if (nodeEnv === "production") {
+    issues.push({
+      variable: "OTP_DELIVERY",
+      reason: "dev_outbox is not permitted in production"
+    });
+  }
+
   if (issues.length > 0) {
     throw new EnvValidationError(issues);
   }
 
   return {
     NODE_ENV: nodeEnv as NodeEnvironment,
-    APP_URL: appUrl as string
+    APP_URL: appUrl as string,
+    DATABASE_URL: databaseUrl as string,
+    AUTH_SECRET: authSecret as string,
+    OTP_DELIVERY: otpDelivery as OtpDelivery
   };
 }

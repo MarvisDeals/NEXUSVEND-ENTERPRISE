@@ -1,0 +1,39 @@
+{
+  "name": "@nexusvend/services",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/auth.js",
+  "types": "./src/auth.ts",
+  "exports": {
+    ".": {
+      "types": "./src/auth.ts",
+      "import": "./dist/auth.js"
+    },
+    "./otp-sender": {
+      "types": "./src/otp-sender.ts",
+      "import": "./dist/otp-sender.js"
+    },
+    "./testing/fake-otp-sender": {
+      "types": "./src/testing/fake-otp-sender.ts",
+      "import": "./dist/testing/fake-otp-sender.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint src",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@nexusvend/core": "workspace:*",
+    "@nexusvend/db": "workspace:*",
+    "drizzle-orm": "0.45.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "vitest": "5.1.2"
+  }
+}

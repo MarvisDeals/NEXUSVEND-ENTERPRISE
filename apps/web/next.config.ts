@@ -3,7 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   transpilePackages: [
     "@nexusvend/core",
-    "@nexusvend/schemas"
+    "@nexusvend/db",
+    "@nexusvend/schemas",
+    "@nexusvend/services"
   ]
 };
 

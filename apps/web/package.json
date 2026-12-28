@@ -12,11 +12,13 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
     "@nexusvend/core": "workspace:*",
+    "@nexusvend/db": "workspace:*",
     "@nexusvend/schemas": "workspace:*",
+    "@nexusvend/services": "workspace:*",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -24,6 +26,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",
     "postcss": "8.5.35",
-    "tailwindcss": "4.3.5"
+    "tailwindcss": "4.3.5",
+    "vitest": "5.1.2"
   }
 }

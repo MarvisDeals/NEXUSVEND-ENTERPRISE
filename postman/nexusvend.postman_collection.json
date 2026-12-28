@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d72c1a42-67d0-4a10-a8f1-9e9a23f31a11",
     "name": "NexusVend Enterprise",
-    "description": "NexusVend Section 1 API verification collection.",
+    "description": "NexusVend API verification: Health check and Section 3 authentication.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -11,16 +11,7 @@
       "request": {
         "method": "GET",
         "header": [],
-        "url": {
-          "raw": "{{baseUrl}}/api/health",
-          "host": [
-            "{{baseUrl}}"
-          ],
-          "path": [
-            "api",
-            "health"
-          ]
-        }
+        "url": "{{baseUrl}}/api/health"
       },
       "event": [
         {
@@ -28,37 +19,460 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test('Status is 200', function () {",
-              "    pm.response.to.have.status(200);",
-              "});",
-              "",
+              "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
               "const body = pm.response.json();",
-              "",
-              "pm.test('Body status equals ok', function () {",
-              "    pm.expect(body.status).to.eql('ok');",
-              "});",
-              "",
+              "pm.test('Body status equals ok', function () { pm.expect(body.status).to.eql('ok'); });",
               "pm.test('Body time is a valid ISO date', function () {",
-              "    pm.expect(body.time).to.be.a('string');",
-              "    pm.expect(Number.isNaN(Date.parse(body.time))).to.eql(false);",
-              "    pm.expect(new Date(body.time).toISOString()).to.eql(body.time);",
+              "  pm.expect(body.time).to.be.a('string');",
+              "  pm.expect(Number.isNaN(Date.parse(body.time))).to.eql(false);",
+              "  pm.expect(new Date(body.time).toISOString()).to.eql(body.time);",
               "});",
-              "",
               "pm.test('Cache-Control contains no-store', function () {",
-              "    const cacheControl = pm.response.headers.get('Cache-Control') || '';",
-              "    pm.expect(cacheControl.toLowerCase()).to.include('no-store');",
+              "  pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store');",
               "});"
             ]
           }
         }
       ]
+    },
+    {
+      "name": "01 Automated authentication tests",
+      "item": [
+        {
+          "name": "Invalid phone returns 400",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"phone\":\"12345\"}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/request"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                "const body = pm.response.json();",
+                "pm.test('Error code is invalid_phone', function () { pm.expect(body.error.code).to.eql('invalid_phone'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "Missing body returns 400",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/auth/otp/request"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                "pm.test('Error code is invalid_request', function () { pm.expect(pm.response.json().error.code).to.eql('invalid_request'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "Five-digit code returns 400",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"phone\":\"08012345678\",\"code\":\"12345\",\"clientType\":\"web\"}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/verify"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                "pm.test('Error code is invalid_request', function () { pm.expect(pm.response.json().error.code).to.eql('invalid_request'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "Me without credentials returns 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/me"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is unauthenticated', function () { pm.expect(pm.response.json().error.code).to.eql('unauthenticated'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });",
+                "pm.collectionVariables.set('automatedUnauthenticatedBody', pm.response.text());"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "Me with invalid Bearer token returns same 401",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer invalid-test-token" }],
+            "url": "{{baseUrl}}/api/auth/me"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is unauthenticated', function () { pm.expect(pm.response.json().error.code).to.eql('unauthenticated'); });",
+                "pm.test('Failure body matches unauthenticated response', function () { pm.expect(pm.response.text()).to.eql(pm.collectionVariables.get('automatedUnauthenticatedBody')); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "Logout without credentials returns 401",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/logout"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is unauthenticated', function () { pm.expect(pm.response.json().error.code).to.eql('unauthenticated'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        }
+      ]
+    },
+    {
+      "name": "02 Manual web authentication",
+      "description": "Run requests in order. Copy the OTP from the development outbox into the otpCode collection variable when instructed. Postman should retain the web session cookie automatically.",
+      "item": [
+        {
+          "name": "1 - Request web OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/request"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 202', function () { pm.response.to.have.status(202); });",
+                "pm.test('Status is sent', function () { pm.expect(pm.response.json().status).to.eql('sent'); });",
+                "pm.test('Response does not expose an OTP', function () { pm.expect(pm.response.text()).not.to.match(/\\b\\d{6}\\b/); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "2 - Immediate resend is rate limited",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/request"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 429', function () { pm.response.to.have.status(429); });",
+                "pm.test('Retry-After is at least 1 second', function () { pm.expect(Number(pm.response.headers.get('Retry-After'))).to.be.at.least(1); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "3 - Verify incorrect web OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"code\": \"000000\",\n  \"clientType\": \"web\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/verify"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is invalid_or_expired_code', function () { pm.expect(pm.response.json().error.code).to.eql('invalid_or_expired_code'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "4 - Verify correct web OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"code\": \"{{otpCode}}\",\n  \"clientType\": \"web\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/verify"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                "const body = pm.response.json();",
+                "pm.test('User is returned', function () { pm.expect(body.user.id).to.be.a('string'); pm.expect(body.user.phone).to.be.a('string'); });",
+                "pm.test('Session token is not in body', function () { pm.expect(body).not.to.have.property('token'); });",
+                "pm.test('Set-Cookie is present', function () { pm.expect(pm.response.headers.get('Set-Cookie') || '').to.include('HttpOnly'); });",
+                "pm.test('Cookie has SameSite=Lax', function () { pm.expect((pm.response.headers.get('Set-Cookie') || '').toLowerCase()).to.include('samesite=lax'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "5 - GET authenticated user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/me"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                "pm.test('Authenticated user is returned', function () { pm.expect(pm.response.json().user.id).to.be.a('string'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "6 - Reuse consumed OTP is rejected",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"code\": \"{{otpCode}}\",\n  \"clientType\": \"web\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/verify"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is invalid_or_expired_code', function () { pm.expect(pm.response.json().error.code).to.eql('invalid_or_expired_code'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "7 - Logout web session",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/logout"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                "pm.test('Logout status is ok', function () { pm.expect(pm.response.json().status).to.eql('ok'); });",
+                "pm.test('Response is not cached', function () { pm.expect((pm.response.headers.get('Cache-Control') || '').toLowerCase()).to.include('no-store'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "8 - Me after logout returns 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/me"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is unauthenticated', function () { pm.expect(pm.response.json().error.code).to.eql('unauthenticated'); });"
+              ]
+            }
+          }]
+        }
+      ]
+    },
+    {
+      "name": "03 Manual mobile authentication",
+      "description": "Wait at least 60 seconds after the previous OTP request. Copy the new OTP from the development outbox into otpCode. The mobile token is stored in sessionToken for subsequent Bearer requests.",
+      "item": [
+        {
+          "name": "1 - Request mobile OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/request"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 202', function () { pm.response.to.have.status(202); });",
+                "pm.test('Status is sent', function () { pm.expect(pm.response.json().status).to.eql('sent'); });",
+                "pm.test('Response does not expose an OTP', function () { pm.expect(pm.response.text()).not.to.match(/\\b\\d{6}\\b/); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "2 - Verify mobile OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"code\": \"{{otpCode}}\",\n  \"clientType\": \"mobile\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/otp/verify"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                "const body = pm.response.json();",
+                "pm.test('User is returned', function () { pm.expect(body.user.id).to.be.a('string'); });",
+                "pm.test('Session token is returned', function () { pm.expect(body.token).to.be.a('string'); pm.expect(body.token.length).to.be.greaterThan(0); });",
+                "pm.test('Expiry is returned', function () { pm.expect(Number.isNaN(Date.parse(body.expiresAt))).to.eql(false); });",
+                "pm.test('No Set-Cookie header is returned', function () { pm.expect(pm.response.headers.has('Set-Cookie')).to.eql(false); });",
+                "pm.collectionVariables.set('sessionToken', body.token);"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "3 - GET me using Bearer token",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sessionToken}}" }],
+            "url": "{{baseUrl}}/api/auth/me"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                "pm.test('Authenticated user is returned', function () { pm.expect(pm.response.json().user.id).to.be.a('string'); });"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "4 - Logout mobile session",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sessionToken}}" }],
+            "url": "{{baseUrl}}/api/auth/logout"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                "pm.test('Logout status is ok', function () { pm.expect(pm.response.json().status).to.eql('ok'); });",
+                "pm.collectionVariables.unset('sessionToken');"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "5 - Me after mobile logout returns 401",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sessionToken}}" }],
+            "url": "{{baseUrl}}/api/auth/me"
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.test('Status is 401', function () { pm.response.to.have.status(401); });",
+                "pm.test('Error code is unauthenticated', function () { pm.expect(pm.response.json().error.code).to.eql('unauthenticated'); });"
+              ]
+            }
+          }]
+        }
+      ]
     }
   ],
   "variable": [
-    {
-      "key": "baseUrl",
-      "value": "http://localhost:3000",
-      "type": "string"
-    }
+    { "key": "baseUrl", "value": "http://localhost:3000", "type": "string" },
+    { "key": "phone", "value": "08012345678", "type": "string" },
+    { "key": "otpCode", "value": "", "type": "string" },
+    { "key": "sessionToken", "value": "", "type": "string" },
+    { "key": "automatedUnauthenticatedBody", "value": "", "type": "string" }
   ]
 }

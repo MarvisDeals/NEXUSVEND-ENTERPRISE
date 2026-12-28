@@ -215,9 +215,15 @@ importers:
       '@nexusvend/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@nexusvend/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@nexusvend/schemas':
         specifier: workspace:*
         version: link:../../packages/schemas
+      '@nexusvend/services':
+        specifier: workspace:*
+        version: link:../../packages/services
       next:
         specifier: 16.5.3
         version: 16.5.3(@types/node@24.10.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -237,6 +243,9 @@ importers:
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.10.1)(vite@8.4.0(@types/node@24.10.1)(jiti@2.7.0))
 
   packages/config: {}
 
@@ -256,6 +265,31 @@ importers:
         version: 8.23.1
 
   packages/schemas: {}
+
+  packages/services:
+    dependencies:
+      '@nexusvend/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nexusvend/db':
+        specifier: workspace:*
+        version: link:../db
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.1
+        version: 24.10.1
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.10.1)(vite@8.4.0(@types/node@24.10.1)(jiti@2.7.0))
 
 packages:
 
