@@ -434,6 +434,26 @@ describe("wallet hold immutability", () => {
     expect(result.rows[0]?.resolved_at).toBeInstanceOf(Date);
   });
 
+  it("allows an active hold to transition to released", async () => {
+    const walletId = await createWallet();
+    const holdId = await createHold(walletId);
+
+    const result = await client.query(
+      `
+        UPDATE wallet_holds
+        SET
+          status = 'released',
+          resolved_at = now()
+        WHERE id = $1
+        RETURNING status, resolved_at
+      `,
+      [holdId]
+    );
+
+    expect(result.rows[0]?.status).toBe("released");
+    expect(result.rows[0]?.resolved_at).toBeInstanceOf(Date);
+  });
+
   it("rejects an active-to-active update", async () => {
     const walletId = await createWallet();
     const holdId = await createHold(walletId);
