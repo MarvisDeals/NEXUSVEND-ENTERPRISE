@@ -1,4 +1,3 @@
-
 import {
   bigint,
   check,
@@ -8,6 +7,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid
 } from "drizzle-orm/pg-core";
 
@@ -136,6 +136,11 @@ export const ledgerEntries = pgTable(
       .primaryKey()
       .defaultRandom(),
 
+    seq: bigint("seq", {
+      mode: "number"
+    })
+      .generatedAlwaysAsIdentity(),
+
     walletId: uuid("wallet_id")
       .notNull()
       .references(() => wallets.id, {
@@ -183,7 +188,18 @@ export const ledgerEntries = pgTable(
       .on(table.walletId, table.createdAt),
 
     index("ledger_entries_hold_id_idx")
+      .on(table.holdId),
+
+    uniqueIndex("ledger_entries_wallet_seq_idx")
+      .on(table.walletId, table.seq),
+
+    uniqueIndex("ledger_entries_one_hold_per_hold_idx")
       .on(table.holdId)
+      .where(sql`${table.type} = 'hold'`),
+
+    uniqueIndex("ledger_entries_one_resolution_per_hold_idx")
+      .on(table.holdId)
+      .where(sql`${table.type} IN ('capture', 'release')`)
   ]
 );
 
