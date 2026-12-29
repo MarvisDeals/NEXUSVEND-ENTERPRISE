@@ -358,6 +358,7 @@ describe("transactional wallet ledger service", () => {
       held: "0"
     });
     expect(await countEntries(walletId)).toBe(2);
+    expect(await ledger.verifyWalletConsistency({ walletId })).toEqual({ ok: true, consistent: true });
   });
 
   it("returns the same hold on an identical hold retry", async () => {
@@ -691,6 +692,196 @@ describe("transactional wallet ledger service", () => {
     expect(await readWallet(rollbackWallet)).toEqual({ balance: "0", held: "0" });
     expect(await countEntries(rollbackWallet)).toBe(0);
     expect(await countHolds(rollbackWallet)).toBe(0);
+  });
+
+
+  it("reads wallets by wallet ID and user ID with available balance computed", async () => {
+    const walletId = await createWallet();
+    const owner = await cleanupPool.query<{ user_id: string }>(
+      "SELECT user_id FROM wallets WHERE id = $1",
+      [walletId]
+    );
+    const userId = owner.rows[0]?.user_id;
+    if (!userId) throw new Error("Wallet owner setup failed.");
+    expect(await ledger.getWallet({ walletId })).toEqual({
+      walletId, balanceKobo: 0, heldKobo: 0, availableKobo: 0
+    });
+    expect(await ledger.getWalletByUserId({ userId })).toEqual({
+      walletId, balanceKobo: 0, heldKobo: 0, availableKobo: 0
+    });
+    await ledger.creditWallet({
+      walletId, amountKobo: assertKobo(9_000),
+      idempotencyKey: idempotencyKey("read-wallet-credit")
+    });
+    await ledger.placeHold({
+      walletId, amountKobo: assertKobo(3_500),
+      idempotencyKey: idempotencyKey("read-wallet-hold")
+    });
+    const expected = { walletId, balanceKobo: 9_000, heldKobo: 3_500, availableKobo: 5_500 };
+    expect(await ledger.getWallet({ walletId })).toEqual(expected);
+    expect(await ledger.getWalletByUserId({ userId })).toEqual(expected);
+    expect(await ledger.getWallet({ walletId: randomUUID() })).toBeNull();
+    expect(await ledger.getWalletByUserId({ userId: randomUUID() })).toBeNull();
+  });
+
+  it("verifies consistency after a mixed sequence of all five operations and for an empty wallet", async () => {
+    const emptyWalletId = await createWallet();
+    expect(await ledger.verifyWalletConsistency({ walletId: emptyWalletId })).toEqual({ ok: true, consistent: true });
+    const walletId = await createWallet();
+    await ledger.creditWallet({ walletId, amountKobo: assertKobo(10_000), idempotencyKey: idempotencyKey("consistency-credit") });
+    await ledger.debitWallet({ walletId, amountKobo: assertKobo(1_000), idempotencyKey: idempotencyKey("consistency-debit") });
+    const captured = await ledger.placeHold({ walletId, amountKobo: assertKobo(2_000), idempotencyKey: idempotencyKey("consistency-capture-hold") });
+    const released = await ledger.placeHold({ walletId, amountKobo: assertKobo(1_000), idempotencyKey: idempotencyKey("consistency-release-hold") });
+    if (!captured.ok || !captured.holdId || !released.ok || !released.holdId) throw new Error("Consistency hold setup failed.");
+    await ledger.captureHold({ walletId, holdId: captured.holdId, idempotencyKey: idempotencyKey("consistency-capture") });
+    await ledger.releaseHold({ walletId, holdId: released.holdId, idempotencyKey: idempotencyKey("consistency-release") });
+    expect(await ledger.verifyWalletConsistency({ walletId })).toEqual({ ok: true, consistent: true });
+    expect(await ledger.verifyWalletConsistency({ walletId: randomUUID() })).toEqual({ ok: false, reason: "wallet_not_found" });
+  });
+
+  it("detects a direct balance update as a consistency mismatch and leaves the uniquely created test wallet behind", async () => {
+    const walletId = await createWallet();
+    await ledger.creditWallet({ walletId, amountKobo: assertKobo(5_000), idempotencyKey: idempotencyKey("consistency-corrupt-balance-fund") });
+    await cleanupPool.query("UPDATE wallets SET balance_kobo = balance_kobo + 1 WHERE id = $1", [walletId]);
+    const result = await ledger.verifyWalletConsistency({ walletId });
+    expect(result.ok && !result.consistent).toBe(true);
+    if (result.ok && !result.consistent) {
+      expect(result.details.walletBalanceKobo).toBe(5_001);
+      expect(result.details.ledgerBalanceKobo).toBe(5_000);
+    }
+    // Deliberately retained in nexusvend_test as an isolated corruption fixture.
+  });
+
+  it("detects a direct held update as a consistency mismatch and leaves the uniquely created test wallet behind", async () => {
+    const walletId = await createWallet();
+    await ledger.creditWallet({ walletId, amountKobo: assertKobo(5_000), idempotencyKey: idempotencyKey("consistency-corrupt-held-fund") });
+    await cleanupPool.query("UPDATE wallets SET held_kobo = held_kobo + 1 WHERE id = $1", [walletId]);
+    const result = await ledger.verifyWalletConsistency({ walletId });
+    expect(result.ok && !result.consistent).toBe(true);
+    if (result.ok && !result.consistent) {
+      expect(result.details.walletHeldKobo).toBe(1);
+      expect(result.details.ledgerHeldKobo).toBe(0);
+    }
+    // Deliberately retained in nexusvend_test as an isolated corruption fixture.
+  });
+
+  it("serializes parallel capture and release so exactly one resolves the hold", async () => {
+    const walletId = await createWallet();
+    await ledger.creditWallet({ walletId, amountKobo: assertKobo(8_000), idempotencyKey: idempotencyKey("race-resolution-fund") });
+    const hold = await ledger.placeHold({ walletId, amountKobo: assertKobo(3_000), idempotencyKey: idempotencyKey("race-resolution-hold") });
+    if (!hold.ok || !hold.holdId) throw new Error("Race hold setup failed.");
+    const results = await Promise.all([
+      ledger.captureHold({ walletId, holdId: hold.holdId, idempotencyKey: idempotencyKey("race-resolution-capture") }),
+      ledger.releaseHold({ walletId, holdId: hold.holdId, idempotencyKey: idempotencyKey("race-resolution-release") })
+    ]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => !result.ok && result.reason === "hold_not_active")).toHaveLength(1);
+    expect(await ledger.verifyWalletConsistency({ walletId })).toEqual({ ok: true, consistent: true });
+  });
+
+  it("serializes parallel holds and never holds more than the available balance", async () => {
+    const walletId = await createWallet();
+    await ledger.creditWallet({ walletId, amountKobo: assertKobo(10_000), idempotencyKey: idempotencyKey("race-holds-fund") });
+    const amounts = [4_000, 4_000, 4_000, 1_000];
+    const results = await Promise.all(amounts.map((amount, index) => ledger.placeHold({
+      walletId, amountKobo: assertKobo(amount), idempotencyKey: idempotencyKey(`race-hold-${index}`)
+    })));
+    expect(results.filter((result) => result.ok)).toHaveLength(3);
+    expect(results.filter((result) => !result.ok && result.reason === "insufficient_funds")).toHaveLength(1);
+    const wallet = await ledger.getWallet({ walletId });
+    expect(wallet).not.toBeNull();
+    if (wallet) {
+      expect(wallet.heldKobo).toBeLessThanOrEqual(wallet.balanceKobo);
+      expect(wallet.heldKobo).toBe(9_000);
+    }
+    expect(await ledger.verifyWalletConsistency({ walletId })).toEqual({ ok: true, consistent: true });
+  });
+
+  it("applies ten parallel identical-key credits once and replays the original result to every caller", async () => {
+    const walletId = await createWallet();
+    const input = { walletId, amountKobo: assertKobo(1_250), idempotencyKey: idempotencyKey("race-identical-credit") };
+    const results = await Promise.all(Array.from({ length: 10 }, () => ledger.creditWallet(input)));
+    expect(results.every((result) => result.ok)).toBe(true);
+    expect(results.filter((result) => result.ok && !result.replayed)).toHaveLength(1);
+    expect(results.filter((result) => result.ok && result.replayed)).toHaveLength(9);
+    expect(await readWallet(walletId)).toEqual({ balance: "1250", held: "0" });
+    expect(await countEntries(walletId)).toBe(1);
+    expect(await ledger.verifyWalletConsistency({ walletId })).toEqual({ ok: true, consistent: true });
+  });
+
+  it("enforces a global idempotency key when two different wallets race", async () => {
+    const walletA = await createWallet();
+    const walletB = await createWallet();
+    const key = idempotencyKey("race-global-wallet-key");
+    const results = await Promise.all([
+      ledger.creditWallet({ walletId: walletA, amountKobo: assertKobo(2_000), idempotencyKey: key }),
+      ledger.creditWallet({ walletId: walletB, amountKobo: assertKobo(2_000), idempotencyKey: key })
+    ]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => !result.ok && result.reason === "idempotency_conflict")).toHaveLength(1);
+    expect(await countEntries(walletA) + await countEntries(walletB)).toBe(1);
+    expect(await ledger.verifyWalletConsistency({ walletId: walletA })).toEqual({ ok: true, consistent: true });
+    expect(await ledger.verifyWalletConsistency({ walletId: walletB })).toEqual({ ok: true, consistent: true });
+  });
+
+  it("preserves ledger consistency through 500 seeded mixed valid and invalid operations", async () => {
+    const walletId = await createWallet();
+    let seed = 0x51f15e;
+    const nextRandom = (): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed;
+    };
+    const activeHolds: string[] = [];
+    await ledger.creditWallet({ walletId, amountKobo: assertKobo(25_000), idempotencyKey: idempotencyKey("random-sequence-initial-credit") });
+    for (let step = 0; step < 500; step += 1) {
+      const before = await readWallet(walletId);
+      const beforeEntries = await countEntries(walletId);
+      const beforeHolds = await countHolds(walletId);
+      const available = Number(before.balance) - Number(before.held);
+      const key = idempotencyKey(`random-sequence-${step}`);
+      let failed = false;
+      if (step % 11 === 0) {
+        const result = await ledger.debitWallet({ walletId, amountKobo: assertKobo(Math.max(1, available + 1)), idempotencyKey: key });
+        expect(result).toEqual({ ok: false, reason: "insufficient_funds" });
+        failed = true;
+      } else {
+        const operation = nextRandom() % 5;
+        if (operation === 0 || (operation === 1 && available === 0) || (operation === 2 && available === 0)) {
+          const result = await ledger.creditWallet({ walletId, amountKobo: assertKobo((nextRandom() % 700) + 1), idempotencyKey: key });
+          expect(result.ok).toBe(true);
+        } else if (operation === 1) {
+          const amount = Math.min(available, (nextRandom() % 700) + 1);
+          const result = await ledger.debitWallet({ walletId, amountKobo: assertKobo(amount), idempotencyKey: key });
+          expect(result.ok).toBe(true);
+        } else if (operation === 2) {
+          const amount = Math.min(available, (nextRandom() % 700) + 1);
+          const result = await ledger.placeHold({ walletId, amountKobo: assertKobo(amount), idempotencyKey: key });
+          if (result.ok && result.holdId) activeHolds.push(result.holdId);
+          expect(result.ok).toBe(true);
+        } else if (operation === 3 && activeHolds.length > 0) {
+          const index = nextRandom() % activeHolds.length;
+          const holdId = activeHolds.splice(index, 1)[0];
+          if (!holdId) throw new Error("Random capture hold selection failed.");
+          const result = await ledger.captureHold({ walletId, holdId, idempotencyKey: key });
+          expect(result.ok).toBe(true);
+        } else if (operation === 4 && activeHolds.length > 0) {
+          const index = nextRandom() % activeHolds.length;
+          const holdId = activeHolds.splice(index, 1)[0];
+          if (!holdId) throw new Error("Random release hold selection failed.");
+          const result = await ledger.releaseHold({ walletId, holdId, idempotencyKey: key });
+          expect(result.ok).toBe(true);
+        } else {
+          const result = await ledger.creditWallet({ walletId, amountKobo: assertKobo(1), idempotencyKey: key });
+          expect(result.ok).toBe(true);
+        }
+      }
+      expect(await ledger.verifyWalletConsistency({ walletId })).toEqual({ ok: true, consistent: true });
+      if (failed) {
+        expect(await readWallet(walletId)).toEqual(before);
+        expect(await countEntries(walletId)).toBe(beforeEntries);
+        expect(await countHolds(walletId)).toBe(beforeHolds);
+      }
+    }
   });
 
 });
