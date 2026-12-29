@@ -596,6 +596,15 @@ describe("transactional wallet ledger service", () => {
     expect(await readWallet(walletId)).toEqual({ balance: "6000", held: "6000" });
     expect(await countEntries(walletId)).toBe(entriesBefore + 1);
     expect(await countHolds(walletId)).toBe(holdsBefore);
+
+    const exactHoldWallet = await createWallet();
+    await ledger.creditWallet({ walletId: exactHoldWallet, amountKobo: assertKobo(10_000), idempotencyKey: idempotencyKey("boundary-exact-hold-fund") });
+    const exactHold = await ledger.placeHold({ walletId: exactHoldWallet, amountKobo: assertKobo(10_000), idempotencyKey: idempotencyKey("boundary-hold-exact") });
+    expect(exactHold).toMatchObject({ ok: true, balanceKobo: 10_000, heldKobo: 10_000 });
+    const exactHoldCount = await countHolds(exactHoldWallet);
+    expect(await ledger.placeHold({ walletId: exactHoldWallet, amountKobo: assertKobo(1), idempotencyKey: idempotencyKey("boundary-hold-one-over") })).toEqual({ ok: false, reason: "insufficient_funds" });
+    expect(await readWallet(exactHoldWallet)).toEqual({ balance: "10000", held: "10000" });
+    expect(await countHolds(exactHoldWallet)).toBe(exactHoldCount);
   });
 
   it("returns hold_not_found for missing holds and hold_not_active for every invalid resolution ordering", async () => {
@@ -642,9 +651,12 @@ describe("transactional wallet ledger service", () => {
     const typeKey = idempotencyKey("conflict-type");
     await ledger.creditWallet({ walletId, amountKobo: assertKobo(10), idempotencyKey: typeKey });
     expect(await ledger.debitWallet({ walletId, amountKobo: assertKobo(10), idempotencyKey: typeKey })).toEqual({ ok: false, reason: "idempotency_conflict" });
+    const c = await ledger.placeHold({ walletId, amountKobo: assertKobo(300), idempotencyKey: idempotencyKey("conflict-c") });
+    const d = await ledger.placeHold({ walletId, amountKobo: assertKobo(300), idempotencyKey: idempotencyKey("conflict-d") });
+    if (!c.ok || !c.holdId || !d.ok || !d.holdId) throw new Error("Conflict hold setup failed.");
     const holdKey = idempotencyKey("conflict-hold");
-    await ledger.captureHold({ walletId, holdId: a.holdId, idempotencyKey: holdKey });
-    expect(await ledger.captureHold({ walletId, holdId: b.holdId, idempotencyKey: holdKey })).toEqual({ ok: false, reason: "idempotency_conflict" });
+    await ledger.captureHold({ walletId, holdId: c.holdId, idempotencyKey: holdKey });
+    expect(await ledger.captureHold({ walletId, holdId: d.holdId, idempotencyKey: holdKey })).toEqual({ ok: false, reason: "idempotency_conflict" });
   });
 
   it("keeps an outer transaction usable after business failure and rolls back its nested ledger writes with the outer transaction", async () => {
