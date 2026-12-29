@@ -585,6 +585,8 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
       await updateWallet(
         transaction,
         input.walletId,
+        state.balanceKobo,
+        state.heldKobo,
         decision.next.balanceKobo,
         decision.next.heldKobo
       );
@@ -686,6 +688,8 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
       await updateWallet(
         transaction,
         input.walletId,
+        state.balanceKobo,
+        state.heldKobo,
         decision.next.balanceKobo,
         decision.next.heldKobo
       );
