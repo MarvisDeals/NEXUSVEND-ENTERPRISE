@@ -62,6 +62,37 @@ export interface CreateLedgerServiceOptions {
   db: LedgerTransactionHost;
 }
 
+export class LedgerInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LedgerInputError";
+  }
+}
+
+export interface WalletSnapshot {
+  walletId: string;
+  balanceKobo: Kobo;
+  heldKobo: Kobo;
+  availableKobo: Kobo;
+}
+
+export type WalletConsistencyResult =
+  | { ok: true; consistent: true }
+  | {
+      ok: true;
+      consistent: false;
+      details: {
+        ledgerBalanceKobo: number;
+        ledgerHeldKobo: number;
+        walletBalanceKobo: number;
+        walletHeldKobo: number;
+        latestBalanceKobo: number;
+        latestHeldKobo: number;
+        entryCount: number;
+      };
+    }
+  | { ok: false; reason: "wallet_not_found" };
+
 interface WalletRow {
   id: string;
   balance_kobo: string | number;
@@ -101,20 +132,20 @@ function validateIdempotencyKey(key: string): void {
     key.length > 200 ||
     key.trim().length === 0
   ) {
-    throw new Error("Idempotency key must contain between 1 and 200 non-whitespace characters.");
+    throw new LedgerInputError("Idempotency key must contain between 1 and 200 non-whitespace characters.");
   }
 }
 
 function validateIdentifier(value: string, field: string): void {
   if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`${field} is required.`);
+    throw new LedgerInputError(`${field} is required.`);
   }
 }
 
 function validateAmount(amount: Kobo): Kobo {
   const valid = assertKobo(amount);
   if (valid === 0) {
-    throw new Error("Ledger operation amount must be positive.");
+    throw new LedgerInputError("Ledger operation amount must be positive.");
   }
   return valid;
 }
@@ -249,17 +280,28 @@ async function appendEntry(
 async function updateWallet(
   transaction: LedgerTransaction,
   walletId: string,
+  oldBalanceKobo: Kobo,
+  oldHeldKobo: Kobo,
   balanceKobo: Kobo,
   heldKobo: Kobo
 ): Promise<void> {
-  await transaction.execute(sql`
-    UPDATE wallets
-    SET
-      balance_kobo = ${balanceKobo},
-      held_kobo = ${heldKobo},
-      updated_at = now()
-    WHERE id = ${walletId}
-  `);
+  const updated = resultRows(
+    await transaction.execute(sql`
+      UPDATE wallets
+      SET
+        balance_kobo = ${balanceKobo},
+        held_kobo = ${heldKobo},
+        updated_at = now()
+      WHERE
+        id = ${walletId}
+        AND balance_kobo = ${oldBalanceKobo}
+        AND held_kobo = ${oldHeldKobo}
+      RETURNING id
+    `)
+  );
+  if (updated.length !== 1) {
+    throw new Error("Wallet state changed unexpectedly during a locked ledger operation.");
+  }
 }
 
 function successfulResult(input: {
@@ -318,6 +360,8 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
       await updateWallet(
         transaction,
         input.walletId,
+        state.balanceKobo,
+        state.heldKobo,
         decision.next.balanceKobo,
         decision.next.heldKobo
       );
@@ -341,6 +385,131 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
         heldKobo: decision.next.heldKobo,
         holdId: null
       });
+    });
+  }
+
+  async function getWallet(input: { walletId: string }): Promise<WalletSnapshot | null> {
+    validateIdentifier(input.walletId, "Wallet ID");
+    return db.transaction(async (transaction) => {
+      const rows = resultRows(
+        await transaction.execute(sql<WalletRow>`
+          SELECT id, balance_kobo, held_kobo
+          FROM wallets
+          WHERE id = ${input.walletId}
+        `)
+      );
+      const wallet = rows[0];
+      if (!wallet) return null;
+      const balanceKobo = toKobo(wallet.balance_kobo);
+      const heldKobo = toKobo(wallet.held_kobo);
+      return {
+        walletId: wallet.id,
+        balanceKobo,
+        heldKobo,
+        availableKobo: assertKobo(balanceKobo - heldKobo)
+      };
+    });
+  }
+
+  async function getWalletByUserId(input: { userId: string }): Promise<WalletSnapshot | null> {
+    validateIdentifier(input.userId, "User ID");
+    return db.transaction(async (transaction) => {
+      const rows = resultRows(
+        await transaction.execute(sql<WalletRow>`
+          SELECT id, balance_kobo, held_kobo
+          FROM wallets
+          WHERE user_id = ${input.userId}
+        `)
+      );
+      const wallet = rows[0];
+      if (!wallet) return null;
+      const balanceKobo = toKobo(wallet.balance_kobo);
+      const heldKobo = toKobo(wallet.held_kobo);
+      return {
+        walletId: wallet.id,
+        balanceKobo,
+        heldKobo,
+        availableKobo: assertKobo(balanceKobo - heldKobo)
+      };
+    });
+  }
+
+  async function verifyWalletConsistency(input: { walletId: string }): Promise<WalletConsistencyResult> {
+    validateIdentifier(input.walletId, "Wallet ID");
+    return db.transaction(async (transaction) => {
+      // One SQL statement gives all comparisons the same PostgreSQL MVCC snapshot.
+      const rows = resultRows(
+        await transaction.execute(sql<{
+          wallet_balance_kobo: string | number;
+          wallet_held_kobo: string | number;
+          ledger_balance_kobo: string | number;
+          ledger_held_kobo: string | number;
+          latest_balance_kobo: string | number | null;
+          latest_held_kobo: string | number | null;
+          entry_count: string | number;
+        }>`
+          WITH wallet AS (
+            SELECT id, balance_kobo, held_kobo
+            FROM wallets
+            WHERE id = ${input.walletId}
+          ),
+          ledger_totals AS (
+            SELECT
+              COALESCE(SUM(CASE
+                WHEN type = 'credit' THEN amount_kobo
+                WHEN type IN ('debit', 'capture') THEN -amount_kobo
+                ELSE 0
+              END), 0) AS ledger_balance_kobo,
+              COALESCE(SUM(CASE
+                WHEN type = 'hold' THEN amount_kobo
+                WHEN type IN ('capture', 'release') THEN -amount_kobo
+                ELSE 0
+              END), 0) AS ledger_held_kobo,
+              COUNT(*) AS entry_count
+            FROM ledger_entries
+            WHERE wallet_id = ${input.walletId}
+          ),
+          latest AS (
+            SELECT balance_after_kobo, held_after_kobo
+            FROM ledger_entries
+            WHERE wallet_id = ${input.walletId}
+            ORDER BY seq DESC
+            LIMIT 1
+          )
+          SELECT
+            wallet.balance_kobo AS wallet_balance_kobo,
+            wallet.held_kobo AS wallet_held_kobo,
+            ledger_totals.ledger_balance_kobo,
+            ledger_totals.ledger_held_kobo,
+            latest.balance_after_kobo AS latest_balance_kobo,
+            latest.held_after_kobo AS latest_held_kobo,
+            ledger_totals.entry_count
+          FROM wallet
+          CROSS JOIN ledger_totals
+          LEFT JOIN latest ON TRUE
+        `)
+      );
+      const row = rows[0];
+      if (!row) return { ok: false, reason: "wallet_not_found" };
+      const details = {
+        ledgerBalanceKobo: Number(row.ledger_balance_kobo),
+        ledgerHeldKobo: Number(row.ledger_held_kobo),
+        walletBalanceKobo: Number(row.wallet_balance_kobo),
+        walletHeldKobo: Number(row.wallet_held_kobo),
+        latestBalanceKobo: row.latest_balance_kobo === null ? 0 : Number(row.latest_balance_kobo),
+        latestHeldKobo: row.latest_held_kobo === null ? 0 : Number(row.latest_held_kobo),
+        entryCount: Number(row.entry_count)
+      };
+      const consistent =
+        details.ledgerBalanceKobo === details.walletBalanceKobo &&
+        details.ledgerHeldKobo === details.walletHeldKobo &&
+        details.ledgerBalanceKobo === details.latestBalanceKobo &&
+        details.ledgerHeldKobo === details.latestHeldKobo &&
+        (details.entryCount !== 0 ||
+          (details.walletBalanceKobo === 0 && details.walletHeldKobo === 0));
+      return consistent
+        ? { ok: true, consistent: true }
+        : { ok: true, consistent: false, details };
     });
   }
 
@@ -560,6 +729,9 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
     debitWallet,
     placeHold,
     captureHold,
-    releaseHold
+    releaseHold,
+    getWallet,
+    getWalletByUserId,
+    verifyWalletConsistency
   };
 }
