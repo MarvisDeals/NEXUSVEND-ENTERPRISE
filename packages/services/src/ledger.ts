@@ -437,10 +437,10 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
       );
       const wallet = rows[0];
       if (!wallet) return null;
-      const balanceKobo = toKobo(wallet.balance_kobo);
-      const heldKobo = toKobo(wallet.held_kobo);
+      const balanceKobo = toKoboFromUnknown(wallet["balance_kobo"]);
+      const heldKobo = toKoboFromUnknown(wallet["held_kobo"]);
       return {
-        walletId: wallet.id,
+        walletId: requiredString(wallet["id"], "wallet ID"),
         balanceKobo,
         heldKobo,
         availableKobo: assertKobo(balanceKobo - heldKobo)
