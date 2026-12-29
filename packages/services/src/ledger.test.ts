@@ -461,6 +461,52 @@ describe("transactional wallet ledger service", () => {
     });
   });
 
+
+  it("rolls back the wallet update when ledger insertion fails", async () => {
+    const walletId = await createWallet();
+    const functionName = `test_reject_ledger_${TEST_RUN_ID.replaceAll("-", "")}`;
+    const triggerName = `test_reject_ledger_${TEST_RUN_ID.replaceAll("-", "")}`;
+
+    await cleanupPool.query(`
+      CREATE FUNCTION ${functionName}()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      AS $
+      BEGIN
+        IF NEW.idempotency_key LIKE '${TEST_RUN_ID}:%' THEN
+          RAISE EXCEPTION 'forced ledger insert failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $
+    `);
+    await cleanupPool.query(`
+      CREATE TRIGGER ${triggerName}
+      BEFORE INSERT ON ledger_entries
+      FOR EACH ROW
+      EXECUTE FUNCTION ${functionName}()
+    `);
+
+    try {
+      await expect(
+        ledger.creditWallet({
+          walletId,
+          amountKobo: assertKobo(5_000),
+          idempotencyKey: idempotencyKey("forced-rollback")
+        })
+      ).rejects.toThrow();
+
+      expect(await readWallet(walletId)).toEqual({
+        balance: "0",
+        held: "0"
+      });
+      expect(await countEntries(walletId)).toBe(0);
+    } finally {
+      await cleanupPool.query(`DROP TRIGGER IF EXISTS ${triggerName} ON ledger_entries`);
+      await cleanupPool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
+    }
+  });
+
   it("keeps ledger entries append-only", async () => {
     const walletId = await createWallet();
     const result = await ledger.creditWallet({
