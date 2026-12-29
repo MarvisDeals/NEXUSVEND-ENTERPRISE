@@ -554,23 +554,33 @@ describe("transactional wallet ledger service", () => {
   it("checks exact persisted snapshots for credit, debit, hold, capture and release", async () => {
     const walletId = await createWallet();
     const cases: Array<{ key: string; type: string; amount: string; balance: string; held: string; holdId: string | null }> = [];
+    expect(await readWallet(walletId)).toEqual({ balance: "0", held: "0" });
     const creditKey = idempotencyKey("snapshot-credit");
     await ledger.creditWallet({ walletId, amountKobo: assertKobo(10_000), idempotencyKey: creditKey });
+    expect(await readWallet(walletId)).toEqual({ balance: "10000", held: "0" });
     cases.push({ key: creditKey, type: "credit", amount: "10000", balance: "10000", held: "0", holdId: null });
+    expect(await readWallet(walletId)).toEqual({ balance: "10000", held: "0" });
     const debitKey = idempotencyKey("snapshot-debit");
     await ledger.debitWallet({ walletId, amountKobo: assertKobo(1_000), idempotencyKey: debitKey });
+    expect(await readWallet(walletId)).toEqual({ balance: "9000", held: "0" });
     cases.push({ key: debitKey, type: "debit", amount: "1000", balance: "9000", held: "0", holdId: null });
+    expect(await readWallet(walletId)).toEqual({ balance: "9000", held: "0" });
     const holdKey = idempotencyKey("snapshot-hold");
     const hold = await ledger.placeHold({ walletId, amountKobo: assertKobo(2_000), idempotencyKey: holdKey });
     if (!hold.ok || !hold.holdId) throw new Error("Hold setup failed.");
+    expect(await readWallet(walletId)).toEqual({ balance: "9000", held: "2000" });
     cases.push({ key: holdKey, type: "hold", amount: "2000", balance: "9000", held: "2000", holdId: hold.holdId });
+    expect(await readWallet(walletId)).toEqual({ balance: "9000", held: "2000" });
     const captureKey = idempotencyKey("snapshot-capture");
     await ledger.captureHold({ walletId, holdId: hold.holdId, idempotencyKey: captureKey });
+    expect(await readWallet(walletId)).toEqual({ balance: "7000", held: "0" });
     cases.push({ key: captureKey, type: "capture", amount: "2000", balance: "7000", held: "0", holdId: hold.holdId });
     const releaseHold = await ledger.placeHold({ walletId, amountKobo: assertKobo(1_000), idempotencyKey: idempotencyKey("snapshot-release-hold") });
     if (!releaseHold.ok || !releaseHold.holdId) throw new Error("Release hold setup failed.");
+    expect(await readWallet(walletId)).toEqual({ balance: "7000", held: "1000" });
     const releaseKey = idempotencyKey("snapshot-release");
     await ledger.releaseHold({ walletId, holdId: releaseHold.holdId, idempotencyKey: releaseKey });
+    expect(await readWallet(walletId)).toEqual({ balance: "7000", held: "0" });
     cases.push({ key: releaseKey, type: "release", amount: "1000", balance: "7000", held: "0", holdId: releaseHold.holdId });
     for (const entry of cases) {
       expect(await readLedgerEntry(entry.key)).toEqual({
