@@ -125,6 +125,20 @@ function toKobo(value: string | number): Kobo {
   return assertKobo(amount);
 }
 
+function toKoboFromUnknown(value: unknown): Kobo {
+  if (typeof value !== "number" && typeof value !== "string") {
+    throw new Error("Database returned an invalid monetary value.");
+  }
+  return toKobo(value);
+}
+
+function requiredString(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new Error(`Database returned an invalid ${field}.`);
+  }
+  return value;
+}
+
 function validateIdempotencyKey(key: string): void {
   if (
     typeof key !== "string" ||
@@ -400,10 +414,10 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
       );
       const wallet = rows[0];
       if (!wallet) return null;
-      const balanceKobo = toKobo(wallet.balance_kobo);
-      const heldKobo = toKobo(wallet.held_kobo);
+      const balanceKobo = toKoboFromUnknown(wallet["balance_kobo"]);
+      const heldKobo = toKoboFromUnknown(wallet["held_kobo"]);
       return {
-        walletId: wallet.id,
+        walletId: requiredString(wallet["id"], "wallet ID"),
         balanceKobo,
         heldKobo,
         availableKobo: assertKobo(balanceKobo - heldKobo)
@@ -491,14 +505,16 @@ export function createLedgerService(options: CreateLedgerServiceOptions) {
       );
       const row = rows[0];
       if (!row) return { ok: false, reason: "wallet_not_found" };
+      const latestBalance = row["latest_balance_kobo"];
+      const latestHeld = row["latest_held_kobo"];
       const details = {
-        ledgerBalanceKobo: Number(row.ledger_balance_kobo),
-        ledgerHeldKobo: Number(row.ledger_held_kobo),
-        walletBalanceKobo: Number(row.wallet_balance_kobo),
-        walletHeldKobo: Number(row.wallet_held_kobo),
-        latestBalanceKobo: row.latest_balance_kobo === null ? 0 : Number(row.latest_balance_kobo),
-        latestHeldKobo: row.latest_held_kobo === null ? 0 : Number(row.latest_held_kobo),
-        entryCount: Number(row.entry_count)
+        ledgerBalanceKobo: Number(row["ledger_balance_kobo"]),
+        ledgerHeldKobo: Number(row["ledger_held_kobo"]),
+        walletBalanceKobo: Number(row["wallet_balance_kobo"]),
+        walletHeldKobo: Number(row["wallet_held_kobo"]),
+        latestBalanceKobo: latestBalance === null ? 0 : Number(latestBalance),
+        latestHeldKobo: latestHeld === null ? 0 : Number(latestHeld),
+        entryCount: Number(row["entry_count"])
       };
       const consistent =
         details.ledgerBalanceKobo === details.walletBalanceKobo &&
