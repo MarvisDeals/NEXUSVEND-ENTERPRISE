@@ -464,14 +464,14 @@ describe("transactional wallet ledger service", () => {
       CREATE FUNCTION ${functionName}()
       RETURNS trigger
       LANGUAGE plpgsql
-      AS $
+      AS $$
       BEGIN
         IF NEW.idempotency_key LIKE '${TEST_RUN_ID}:%' THEN
           RAISE EXCEPTION 'forced ledger insert failure';
         END IF;
         RETURN NEW;
       END;
-      $
+      $$
     `);
     await cleanupPool.query(`
       CREATE TRIGGER ${triggerName}
