@@ -17,6 +17,10 @@
     "./testing/fake-otp-sender": {
       "types": "./src/testing/fake-otp-sender.ts",
       "import": "./dist/testing/fake-otp-sender.js"
+    },
+    "./ledger": {
+      "types": "./src/ledger.ts",
+      "import": "./dist/ledger.js"
     }
   },
   "scripts": {
