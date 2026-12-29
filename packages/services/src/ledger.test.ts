@@ -9,6 +9,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 
 import { createDb } from "@nexusvend/db";
+import { assertKobo } from "@nexusvend/core/money";
 import { createLedgerService } from "./ledger.js";
 
 const testDatabaseUrl = process.env["TEST_DATABASE_URL"];
@@ -100,7 +101,7 @@ describe("transactional wallet ledger service", () => {
 
     const result = await ledger.creditWallet({
       walletId,
-      amountKobo: 25_000 as never,
+      amountKobo: assertKobo(25000),
       idempotencyKey: idempotencyKey("ledger-credit-basic")
     });
 
@@ -124,13 +125,13 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 10_000 as never,
+      amountKobo: assertKobo(10000),
       idempotencyKey: idempotencyKey("ledger-debit-fund")
     });
 
     const result = await ledger.debitWallet({
       walletId,
-      amountKobo: 4_000 as never,
+      amountKobo: assertKobo(4000),
       idempotencyKey: idempotencyKey("ledger-debit-basic")
     });
 
@@ -150,14 +151,14 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 2_000 as never,
+      amountKobo: assertKobo(2000),
       idempotencyKey: idempotencyKey("ledger-insufficient-fund")
     });
 
     const beforeCount = await countEntries(walletId);
     const result = await ledger.debitWallet({
       walletId,
-      amountKobo: 2_001 as never,
+      amountKobo: assertKobo(2001),
       idempotencyKey: idempotencyKey("ledger-insufficient-debit")
     });
 
@@ -176,13 +177,13 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 12_000 as never,
+      amountKobo: assertKobo(12000),
       idempotencyKey: idempotencyKey("ledger-hold-fund")
     });
 
     const result = await ledger.placeHold({
       walletId,
-      amountKobo: 5_000 as never,
+      amountKobo: assertKobo(5000),
       idempotencyKey: idempotencyKey("ledger-hold-basic")
     });
 
@@ -203,12 +204,12 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 9_000 as never,
+      amountKobo: assertKobo(9000),
       idempotencyKey: idempotencyKey("ledger-capture-fund")
     });
     const hold = await ledger.placeHold({
       walletId,
-      amountKobo: 3_500 as never,
+      amountKobo: assertKobo(3500),
       idempotencyKey: idempotencyKey("ledger-capture-hold")
     });
     if (!hold.ok || !hold.holdId) {
@@ -239,12 +240,12 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 9_000 as never,
+      amountKobo: assertKobo(9000),
       idempotencyKey: idempotencyKey("ledger-release-fund")
     });
     const hold = await ledger.placeHold({
       walletId,
-      amountKobo: 3_500 as never,
+      amountKobo: assertKobo(3500),
       idempotencyKey: idempotencyKey("ledger-release-hold")
     });
     if (!hold.ok || !hold.holdId) {
@@ -275,7 +276,7 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     const input = {
       walletId,
-      amountKobo: 7_500 as never,
+      amountKobo: assertKobo(7500),
       idempotencyKey: idempotencyKey("ledger-credit-retry")
     };
 
@@ -302,14 +303,14 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 1_000 as never,
+      amountKobo: assertKobo(1000),
       idempotencyKey: idempotencyKey("ledger-idempotency-conflict")
     });
 
     await expect(
       ledger.creditWallet({
         walletId,
-        amountKobo: 2_000 as never,
+        amountKobo: assertKobo(2000),
         idempotencyKey: idempotencyKey("ledger-idempotency-conflict")
       })
     ).rejects.toThrow(
@@ -326,19 +327,19 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 10_000 as never,
+      amountKobo: assertKobo(10000),
       idempotencyKey: idempotencyKey("ledger-concurrency-fund")
     });
 
     const results = await Promise.all([
       ledger.debitWallet({
         walletId,
-        amountKobo: 7_000 as never,
+        amountKobo: assertKobo(7000),
         idempotencyKey: idempotencyKey("ledger-concurrency-debit-a")
       }),
       ledger.debitWallet({
         walletId,
-        amountKobo: 7_000 as never,
+        amountKobo: assertKobo(7000),
         idempotencyKey: idempotencyKey("ledger-concurrency-debit-b")
       })
     ]);
@@ -356,12 +357,12 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 8_000 as never,
+      amountKobo: assertKobo(8000),
       idempotencyKey: idempotencyKey("ledger-hold-retry-fund")
     });
     const input = {
       walletId,
-      amountKobo: 2_000 as never,
+      amountKobo: assertKobo(2000),
       idempotencyKey: idempotencyKey("ledger-hold-retry")
     };
 
@@ -389,12 +390,12 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 8_000 as never,
+      amountKobo: assertKobo(8000),
       idempotencyKey: idempotencyKey("ledger-double-resolution-fund")
     });
     const hold = await ledger.placeHold({
       walletId,
-      amountKobo: 2_000 as never,
+      amountKobo: assertKobo(2000),
       idempotencyKey: idempotencyKey("ledger-double-resolution-hold")
     });
     if (!hold.ok || !hold.holdId) {
@@ -428,12 +429,12 @@ describe("transactional wallet ledger service", () => {
     const otherWalletId = await createWallet();
     await ledger.creditWallet({
       walletId,
-      amountKobo: 4_000 as never,
+      amountKobo: assertKobo(4000),
       idempotencyKey: idempotencyKey("ledger-wrong-wallet-fund")
     });
     const hold = await ledger.placeHold({
       walletId,
-      amountKobo: 1_000 as never,
+      amountKobo: assertKobo(1000),
       idempotencyKey: idempotencyKey("ledger-wrong-wallet-hold")
     });
     if (!hold.ok || !hold.holdId) {
@@ -464,7 +465,7 @@ describe("transactional wallet ledger service", () => {
     const walletId = await createWallet();
     const result = await ledger.creditWallet({
       walletId,
-      amountKobo: 1_000 as never,
+      amountKobo: assertKobo(1000),
       idempotencyKey: idempotencyKey("ledger-append-only-check")
     });
     if (!result.ok) {
@@ -485,7 +486,7 @@ describe("transactional wallet ledger service", () => {
     await expect(
       ledger.creditWallet({
         walletId,
-        amountKobo: 1_000 as never,
+        amountKobo: assertKobo(1000),
         idempotencyKey: "   "
       })
     ).rejects.toThrow("Idempotency key must contain between 1 and 200 non-whitespace characters.");
