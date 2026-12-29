@@ -16,6 +16,7 @@ type LedgerDatabase = NodePgDatabase<typeof databaseSchema>;
 type LedgerTransaction = Parameters<
   Parameters<LedgerDatabase["transaction"]>[0]
 >[0];
+type LedgerTransactionHost = Pick<LedgerDatabase, "transaction">;
 
 type LedgerEntryType = "credit" | "debit" | "hold" | "capture" | "release";
 
@@ -25,7 +26,8 @@ export type LedgerFailureReason =
   | "balance_limit_exceeded"
   | "wallet_not_found"
   | "hold_not_found"
-  | "hold_not_active";
+  | "hold_not_active"
+  | "idempotency_conflict";
 
 export type LedgerOperationResult =
   | {
@@ -57,7 +59,7 @@ export interface HoldResolutionInput {
 }
 
 export interface CreateLedgerServiceOptions {
-  db: LedgerDatabase;
+  db: LedgerTransactionHost;
 }
 
 interface WalletRow {
@@ -169,7 +171,7 @@ function replayResult(
       entry.hold_id === expected.holdId);
 
   if (!matches) {
-    throw new Error("Idempotency key was already used for a different ledger operation.");
+    return { ok: false, reason: "idempotency_conflict" };
   }
 
   return {

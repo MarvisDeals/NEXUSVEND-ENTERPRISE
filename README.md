@@ -323,7 +323,7 @@ Future schema changes must create new numbered SQL files beginning with:
 
 Each new migration must also update packages/db/src/schema.ts to match the database schema.
 
-The SQL migrations and Drizzle mappings must remain synchronized.
+The SQL migrations are the source of truth for database CHECK constraints. packages/db/src/schema.ts mirrors tables, columns, indexes and the identity column, but it does not represent every SQL CHECK constraint. The SQL migrations and Drizzle mappings must remain synchronized.
 
 ### TEST_DATABASE_URL
 
@@ -638,12 +638,13 @@ The pure rules return typed success or failure results. The service exposes thes
 - wallet_not_found
 - hold_not_found
 - hold_not_active
+- idempotency_conflict
 
 Invalid identifiers, non-positive amounts and invalid idempotency keys are rejected before a database write.
 
 ### Transaction and concurrency guarantees
 
-Each ledger operation runs inside a PostgreSQL transaction.
+Each ledger operation calls Drizzle's transaction method. With the root database this opens a transaction; when the service receives an outer transaction, it opens a savepoint. The outer caller owns the final commit or rollback.
 
 The service:
 
