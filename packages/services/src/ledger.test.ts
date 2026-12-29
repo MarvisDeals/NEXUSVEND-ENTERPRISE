@@ -1,6 +1,5 @@
 import {
   afterAll,
-  beforeAll,
   describe,
   expect,
   it
@@ -26,14 +25,11 @@ const database = createDb(testDatabaseUrl);
 const ledger = createLedgerService({ db: database.db });
 
 const TEST_RUN_ID = randomUUID();
-let phoneCounter = 0;
-
 function idempotencyKey(value: string): string {
   return `${TEST_RUN_ID}:${value}`;
 }
 
 async function createWallet(): Promise<string> {
-  phoneCounter += 1;
   const suffix = String(randomInt(100_000_000, 999_999_999));
   const phone = `+2348${suffix.slice(0, 9)}`;
 
@@ -86,9 +82,6 @@ async function countEntries(walletId: string): Promise<number> {
   return Number(result.rows[0]?.count ?? "0");
 }
 
-beforeAll(() => {
-  phoneCounter = 0;
-});
 
 afterAll(async () => {
   await database.close();
