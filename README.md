@@ -592,13 +592,16 @@ The service is created with the configured Drizzle database instance:
 
     createLedgerService({ db })
 
-The service exposes five operations:
+The service exposes five write operations and three read/verification operations:
 
 - creditWallet: adds funds to the wallet balance.
 - debitWallet: subtracts funds from the available wallet balance.
 - placeHold: reserves available funds without reducing the total wallet balance.
 - captureHold: captures a previously active hold, reducing both wallet balance and held funds.
 - releaseHold: releases a previously active hold, reducing held funds without reducing wallet balance.
+- getWallet({ walletId }): returns the wallet ID, balanceKobo, heldKobo and computed availableKobo, or null when the wallet does not exist.
+- getWalletByUserId({ userId }): returns the same wallet snapshot by owner user ID, or null when no wallet exists.
+- verifyWalletConsistency({ walletId }): recomputes balance and held totals from ledger_entries, checks the wallets row and latest per-wallet seq snapshot, and returns a typed consistent/mismatch result or wallet_not_found.
 
 ### Monetary representation
 
@@ -640,20 +643,25 @@ The pure rules return typed success or failure results. The service exposes thes
 - hold_not_active
 - idempotency_conflict
 
-Invalid identifiers, non-positive amounts and invalid idempotency keys are rejected before a database write.
+Invalid identifiers, non-positive amounts and invalid idempotency keys are rejected before a database write by the exported LedgerInputError class.
 
 ### Transaction and concurrency guarantees
 
-Each ledger operation calls Drizzle's transaction method. With the root database this opens a transaction; when the service receives an outer transaction, it opens a savepoint. The outer caller owns the final commit or rollback.
+Only the ledger service may change wallets.balance_kobo or wallets.held_kobo. Other application code must use the service operations; it must never update these columns directly.
+
+Each ledger operation calls Drizzle's transaction method. With the root database this opens a transaction; when the service receives an outer transaction, it opens a savepoint. The outer caller owns the final commit or rollback. Do not perform ledger operations for two different wallets inside one caller-owned outer transaction: the service takes a global idempotency advisory lock before the wallet row lock, and spanning multiple wallets in one outer transaction creates avoidable cross-operation lock-order/deadlock risk. Use separate outer transactions for separate wallets.
 
 The service:
 
-1. Acquires a transaction-scoped advisory lock for the idempotency key.
+1. Acquires a transaction-scoped advisory lock for the globally unique idempotency key.
 2. Checks whether the key has already been used.
 3. Locks the wallet row with SELECT FOR UPDATE before changing wallet state.
 4. Applies the pure ledger rule to the locked wallet state.
-5. Updates wallet state and appends the ledger entry in the same transaction.
-6. For holds, also creates or resolves the hold record in that transaction.
+5. Updates wallet state with a compare-and-update predicate matching wallet ID, old balance and old held amount; exactly one updated row is required or an internal Error is thrown.
+6. Appends the ledger entry in the same transaction.
+7. For holds, also creates or resolves the hold record in that transaction.
+
+The consistency verifier uses one SQL statement, not a wallet lock. PostgreSQL gives that statement one MVCC snapshot, so the wallet row, recomputed ledger totals and latest seq snapshot are compared from the same committed view without blocking writers.
 
 If an operation fails during persistence, the transaction rolls back so the wallet, hold and ledger remain consistent.
 
@@ -663,9 +671,16 @@ Wallet row locking serializes competing balance changes and prevents concurrent 
 
 Every successful ledger operation requires a non-empty idempotency key of 1–200 characters. Keys are globally unique in the ledger database.
 
-A retry using the same key and the same operation details returns the original ledger result with replayed set to true. It does not apply the financial operation a second time.
+A retry using the same key and the same operation details returns the ORIGINAL ledger entry and its original balanceKobo and heldKobo snapshots with replayed set to true. It does not apply the financial operation a second time.
 
-Reusing a key for a different wallet, operation type, amount or hold is rejected as a conflict. Use a new stable key for each distinct business operation and reuse that key for retries of that operation.
+Keys are globally unique across all wallets, not merely unique within one wallet. Use stable business-scoped keys, for example:
+
+- Paystack funding: paystack:{reference}
+- Order hold: order:{orderId}:hold
+- Order capture: order:{orderId}:capture
+- Order release: order:{orderId}:release
+
+Reusing a key for a different wallet, operation type, amount or hold returns { ok: false, reason: "idempotency_conflict" }. It does not throw an ordinary conflict error and does not apply a second financial effect. Use a new stable key for each distinct business operation and reuse that key for retries of that operation.
 
 ### Ledger and hold database protections
 
@@ -699,7 +714,20 @@ Run the services checks:
 
 The integration tests require TEST_DATABASE_URL to point to the guarded local PostgreSQL database whose name ends in _test. Never run these tests against a production database or Supabase.
 
-Tests cover credit and debit operations, insufficient funds, hold lifecycle, idempotent retries, conflicting key reuse, concurrent debits, append-only enforcement and transaction rollback.
+Tests cover all five write operations, exact persisted snapshots, available-funds boundaries, hold lifecycle and ordering, replay and typed idempotency conflicts, outer-transaction savepoints and rollback, wallet reads, ledger consistency, parallel capture/release, parallel holds, ten identical-key credits, cross-wallet global-key races, concurrent debit safety and a fixed-seed 500-step randomized sequence. Each concurrency test checks consistency after completion, and the concurrent-debit test does too.
+
+The integration tests create uniquely identified users and wallets and intentionally leave their rows in nexusvend_test. The two direct-update consistency tests also leave their deliberately corrupted wallet rows behind so the mismatch can be inspected. These are test-only fixtures; they must never be cleaned up with TRUNCATE, trigger disabling or destructive table operations.
+
+To reset the local test database when you intentionally want a clean test history, connect to the postgres maintenance database (not nexusvend_test) and recreate only the test database:
+
+    psql -U postgres -h localhost -p 5432 -d postgres
+
+At the psql prompt:
+
+    DROP DATABASE IF EXISTS nexusvend_test WITH (FORCE);
+    CREATE DATABASE nexusvend_test;
+
+Then exit with \q and run the migrations required by the current test setup before rerunning the integration tests. Never run these database recreation commands against nexusvend_dev, Supabase or production.
 
 ## Continuous Integration
 
