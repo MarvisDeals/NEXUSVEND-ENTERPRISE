@@ -38,7 +38,7 @@ The project uses a pnpm monorepo architecture with TypeScript.
 - packages/schemas: Environment validation and shared schemas
 - packages/core: Pure business logic
 - packages/db: PostgreSQL, Drizzle schema and SQL migrations
-- packages/services: Application services, including authentication
+- packages/services: Application services, including authentication and wallet ledger operations
 - postman: API testing collection
 
 ## Prerequisites
@@ -292,30 +292,34 @@ Current migrations:
 
     001_initial.sql
     002_auth.sql
+    003_ledger_hardening.sql
 
-The Section 2 migration created the original application tables.
+The initial migration creates the core application tables, including users, wallets, wallet holds and ledger entries.
 
-The Section 3 migration adds:
+The authentication migration adds:
 
 - otp_challenges
 - sessions
 
-After the Section 3 migration has been applied, the database should report:
+The Section 4 Part 2 migration hardens the wallet ledger by adding:
 
-    Successfully applied migrations:
-    - 002_auth.sql
-    Applied migrations: 1
+- A database-generated BIGINT sequence for deterministic per-wallet ledger ordering.
+- A unique wallet-and-sequence index.
+- A unique hold ledger entry per hold.
+- A unique resolution ledger entry per hold, preventing both capture and release.
+- Database enforcement of immutable hold identity and amount fields.
+- Database enforcement of the active-to-captured/released hold lifecycle.
+- Protection against deleting or truncating wallet holds.
 
-Running the command again when the database is up to date should not reapply existing migrations.
+The migration runner applies only pending migrations in numeric order. Running it again when the database is up to date does not reapply existing migrations.
 
 The migration runner is forward-only.
 
 Never edit an already-applied migration.
 
-Future schema changes must create new numbered SQL files:
+Future schema changes must create new numbered SQL files beginning with:
 
-    003_next_change.sql
-    004_another_change.sql
+    004_next_change.sql
 
 Each new migration must also update packages/db/src/schema.ts to match the database schema.
 
@@ -573,6 +577,128 @@ The append-only financial ledger rules do not apply to these authentication tabl
 - Keep session tokens private.
 - Do not use development OTP delivery in production.
 - Do not weaken tests to bypass authentication failures.
+
+## Wallet Ledger (Section 4)
+
+### Overview
+
+The wallet ledger is the financial record for wallet balance operations. Its pure business rules live in packages/core, PostgreSQL persistence and constraints live in packages/db, and transactional operations live in packages/services.
+
+The ledger service is exported from:
+
+    @nexusvend/services/ledger
+
+The service is created with the configured Drizzle database instance:
+
+    createLedgerService({ db })
+
+The service exposes five operations:
+
+- creditWallet: adds funds to the wallet balance.
+- debitWallet: subtracts funds from the available wallet balance.
+- placeHold: reserves available funds without reducing the total wallet balance.
+- captureHold: captures a previously active hold, reducing both wallet balance and held funds.
+- releaseHold: releases a previously active hold, reducing held funds without reducing wallet balance.
+
+### Monetary representation
+
+All wallet amounts are integer kobo. The core package defines the branded TypeScript type Kobo and validates non-negative safe integers.
+
+Do not use floating-point naira values for ledger persistence or arithmetic. Convert and validate monetary input at the application boundary before passing it to ledger operations.
+
+PostgreSQL stores wallet balances, held balances, hold amounts and ledger amounts as BIGINT. The current Drizzle mapping uses JavaScript number mode, so values must remain within JavaScript's safe-integer range.
+
+A wallet has:
+
+- balanceKobo: total wallet funds.
+- heldKobo: funds reserved by active holds.
+- availableKobo: balanceKobo minus heldKobo.
+
+The invariant is that held funds cannot exceed the wallet balance.
+
+### Ledger operation rules
+
+The pure functions in packages/core/src/ledger-rules.ts define the state transitions:
+
+| Operation | Balance effect | Held-funds effect |
+|---|---|---|
+| Credit | Increases | No change |
+| Debit | Decreases | No change |
+| Hold | No change | Increases |
+| Capture | Decreases | Decreases |
+| Release | No change | Decreases |
+
+Debit and hold operations can use only available funds. Capture and release require sufficient held funds. A credit that would exceed the safe-integer balance limit is rejected.
+
+The pure rules return typed success or failure results. The service exposes these failure reasons where applicable:
+
+- insufficient_funds
+- insufficient_held_funds
+- balance_limit_exceeded
+- wallet_not_found
+- hold_not_found
+- hold_not_active
+
+Invalid identifiers, non-positive amounts and invalid idempotency keys are rejected before a database write.
+
+### Transaction and concurrency guarantees
+
+Each ledger operation runs inside a PostgreSQL transaction.
+
+The service:
+
+1. Acquires a transaction-scoped advisory lock for the idempotency key.
+2. Checks whether the key has already been used.
+3. Locks the wallet row with SELECT FOR UPDATE before changing wallet state.
+4. Applies the pure ledger rule to the locked wallet state.
+5. Updates wallet state and appends the ledger entry in the same transaction.
+6. For holds, also creates or resolves the hold record in that transaction.
+
+If an operation fails during persistence, the transaction rolls back so the wallet, hold and ledger remain consistent.
+
+Wallet row locking serializes competing balance changes and prevents concurrent debits from spending the same available funds.
+
+### Idempotency
+
+Every successful ledger operation requires a non-empty idempotency key of 1–200 characters. Keys are globally unique in the ledger database.
+
+A retry using the same key and the same operation details returns the original ledger result with replayed set to true. It does not apply the financial operation a second time.
+
+Reusing a key for a different wallet, operation type, amount or hold is rejected as a conflict. Use a new stable key for each distinct business operation and reuse that key for retries of that operation.
+
+### Ledger and hold database protections
+
+Ledger entries are append-only. Application code must not update or delete existing ledger entries.
+
+The ledger_entries.seq identity column provides database-generated ordering. Use the per-wallet seq value for deterministic ledger ordering rather than relying on created_at, because transaction timestamps can be equal across separate operations.
+
+Database indexes enforce:
+
+- Unique idempotency keys.
+- Unique sequence values within each wallet.
+- At most one hold ledger entry per hold.
+- At most one capture-or-release resolution per hold.
+
+Wallet holds preserve their wallet ID, amount, idempotency key and creation timestamp. A hold can transition only from active to captured or released. Wallet holds cannot be deleted or truncated.
+
+These database constraints complement the service's transaction and locking logic; they do not replace it.
+
+### Integration tests
+
+The ledger integration tests are in:
+
+    packages/services/src/ledger.test.ts
+
+Run the services checks:
+
+    pnpm --filter @nexusvend/services typecheck
+    pnpm --filter @nexusvend/services lint
+    pnpm --filter @nexusvend/services build
+    pnpm --filter @nexusvend/services test
+
+The integration tests require TEST_DATABASE_URL to point to the guarded local PostgreSQL database whose name ends in _test. Never run these tests against a production database or Supabase.
+
+Tests cover credit and debit operations, insufficient funds, hold lifecycle, idempotent retries, conflicting key reuse, concurrent debits, append-only enforcement and transaction rollback.
 
 ## Continuous Integration
 
