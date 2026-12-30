@@ -307,8 +307,25 @@ export function createPaystackWebhookService(options: {
         return { status: 200, outcome };
       }
 
-      // A successful charge with no DVA identity is intentionally ignored without an audit row.
-      if (!accountNumber && !customerCode) return { status: 200, outcome: "needs_review" };
+      // Missing both DVA identifiers is ambiguous and must be retained for review.
+      if (!accountNumber && !customerCode) {
+        const inserted = await tx.execute(sql`
+          INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
+          VALUES (${reference}, ${eventType}, ${bodySha256}, ${webhookAmount}, 'needs_review')
+          ON CONFLICT (reference) DO NOTHING RETURNING reference
+        `);
+        const locked = await tx.execute(sql`SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE`);
+        const current: unknown = locked.rows[0]?.["outcome"];
+        if (inserted.rows.length === 0 && isFinalOutcome(current)) return { status: 200, outcome: current, replayed: true };
+        if (!current) throw new Error("Paystack audit row was not available after insert.");
+        await persistOutcome(tx, {
+          reference, eventType, bodySha256, webhookAmount, verifiedAmount: safePositiveInteger(envelope["amount"]),
+          fees: safeFee(envelope["fees"]), currency: typeof envelope["currency"] === "string" ? envelope["currency"] : null,
+          outcome: "needs_review", reason: "missing_virtual_account_identifiers"
+        });
+        return { status: 200, outcome: "needs_review" as const };
+      }
+      // A successful charge with identifiers that match no active DVA is ignored without an audit row.
       if (!dva) return { status: 200, outcome: "ignored" };
 
       const inserted = await tx.execute(sql`
