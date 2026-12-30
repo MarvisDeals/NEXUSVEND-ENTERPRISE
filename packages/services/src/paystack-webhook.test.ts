@@ -206,8 +206,8 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = "txn_" + randomUUID();
     const { service } = makeService(async () => ({ status: true, data: { status: "failed", reference } }));
-    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "rejected" });
-    expect(await readAudit(reference)).toMatchObject({ outcome: "rejected" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect(await readAudit(reference)).toMatchObject({ outcome: "needs_review" });
   });
 
   it("rejects invalid non-positive and non-integer verified amounts without credit", async () => {
@@ -323,7 +323,8 @@ describe("Paystack webhook money-in processing", () => {
     const reference = `txn_${randomUUID()}`;
     const missing = { accountNumber: String(randomInt(10_000_000, 99_999_999)), customerCode: `CUS_${randomUUID()}` };
     const { service } = makeService(async () => verified(reference, missing));
-    expect(await service.handle(signedInput(chargeEvent(reference, 2500, missing.accountNumber)))).toEqual({ status: 200, outcome: "unmatched" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, missing.accountNumber)))).toEqual({ status: 200, outcome: "ignored" });
+    expect(await readAudit(reference)).toBeNull();
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
