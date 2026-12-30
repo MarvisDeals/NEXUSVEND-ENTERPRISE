@@ -55,7 +55,7 @@ function makeService(verifyTransaction: (reference: string) => Promise<unknown>,
   };
 }
 
-async function createDestination(): Promise<{ userId: string; walletId: string; dvaId: string; accountNumber: string; customerCode: string }> {
+async function createDestination(status = "active"): Promise<{ userId: string; walletId: string; dvaId: string; accountNumber: string; customerCode: string }> {
   const phone = `+2348${String(randomInt(100_000_000, 999_999_999))}`;
   const user = await pool.query<{ id: string }>(
     "INSERT INTO users (phone) VALUES ($1) RETURNING id",
@@ -74,9 +74,9 @@ async function createDestination(): Promise<{ userId: string; walletId: string; 
   const accountNumber = String(randomInt(10_000_000, 99_999_999));
   const customerCode = `CUS_${randomUUID().replaceAll("-", "")}`;
   const dva = await pool.query<{ id: string }>(
-    `INSERT INTO paystack_virtual_accounts (user_id, customer_code, account_number)
-     VALUES ($1, $2, $3) RETURNING id`,
-    [userId, customerCode, accountNumber]
+    `INSERT INTO paystack_virtual_accounts (user_id, customer_code, account_number, status)
+     VALUES ($1, $2, $3, $4) RETURNING id`,
+    [userId, customerCode, accountNumber, status]
   );
   const dvaId = dva.rows[0]?.id;
   if (!dvaId) throw new Error("Could not create webhook test virtual account.");
@@ -218,7 +218,7 @@ describe("Paystack webhook money-in processing", () => {
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
-  it("persists exactly the four final outcomes allowed by migration 004", async () => {
+  it("persists exactly the five final outcomes allowed by migration 004", async () => {
     const result = await pool.query<{ definition: string }>(
       "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname = $1",
       ["paystack_webhook_events_outcome_check"]
@@ -227,6 +227,7 @@ describe("Paystack webhook money-in processing", () => {
     expect(result.rows[0]?.definition).toContain("unmatched");
     expect(result.rows[0]?.definition).toContain("rejected");
     expect(result.rows[0]?.definition).toContain("needs_review");
+    expect(result.rows[0]?.definition).toContain("ignored");
   });
 
   it("acknowledges reference-free assignment events without an audit row and logs only event type and body hash", async () => {
@@ -324,7 +325,7 @@ describe("Paystack webhook money-in processing", () => {
     const missing = { accountNumber: String(randomInt(10_000_000, 99_999_999)), customerCode: `CUS_${randomUUID()}` };
     const { service } = makeService(async () => verified(reference, missing));
     expect(await service.handle(signedInput(chargeEvent(reference, 2500, missing.accountNumber)))).toEqual({ status: 200, outcome: "ignored" });
-    expect(await readAudit(reference)).toBeNull();
+    expect(await readAudit(reference)).toMatchObject({ outcome: "ignored" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
