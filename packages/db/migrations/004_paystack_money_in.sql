@@ -15,7 +15,7 @@ CREATE TABLE paystack_virtual_accounts (
   CONSTRAINT paystack_virtual_accounts_account_number_key UNIQUE (account_number),
   CONSTRAINT paystack_virtual_accounts_currency_check CHECK (currency = 'NGN'),
   CONSTRAINT paystack_virtual_accounts_status_check
-    CHECK (status IN ('pending', 'active', 'failed', 'disabled')),
+    CHECK (status IN ('pending', 'active', 'failed', 'disabled', 'needs_review')),
   CONSTRAINT paystack_virtual_accounts_customer_code_nonempty_check
     CHECK (customer_code IS NULL OR length(btrim(customer_code)) > 0),
   CONSTRAINT paystack_virtual_accounts_account_number_check
