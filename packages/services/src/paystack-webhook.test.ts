@@ -201,7 +201,7 @@ describe("Paystack webhook money-in processing", () => {
 
   it("rejects a verification response whose provider status is not successful", async () => {
     const reference = "txn_" + randomUUID();
-    const { service } = makeService(async () => ({ status: false, data: { reference } }));
+    const { service } = makeService(async () => ({ status: true, data: { status: "failed", reference } }));
     expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "rejected" });
     expect(await readAudit(reference)).toMatchObject({ outcome: "rejected" });
   });

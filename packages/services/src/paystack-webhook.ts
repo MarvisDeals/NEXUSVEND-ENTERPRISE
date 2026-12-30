@@ -152,7 +152,9 @@ function referenceFromEvent(event: Record<string, unknown>): string | null {
 
 function verifiedData(value: unknown): VerifyData | null {
   if (!isRecord(value) || value["status"] !== true || !isRecord(value["data"])) return null;
-  return value["data"] as VerifyData;
+  const data = value["data"];
+  if (data["status"] !== "success") return null;
+  return data as VerifyData;
 }
 
 async function existingFinalOutcome(db: Queryable, reference: string): Promise<PaystackFinalOutcome | null> {
