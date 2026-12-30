@@ -318,7 +318,7 @@ describe("Paystack webhook money-in processing", () => {
     expect(await readBalance(second.walletId)).toBe(0);
   });
 
-  it("records unmatched references without crediting any wallet", async () => {
+  it("ignores a successful charge with no matching DVA without crediting any wallet", async () => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const missing = { accountNumber: String(randomInt(10_000_000, 99_999_999)), customerCode: `CUS_${randomUUID()}` };
