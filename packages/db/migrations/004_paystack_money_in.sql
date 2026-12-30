@@ -40,7 +40,7 @@ CREATE TABLE paystack_webhook_events (
   received_at timestamptz NOT NULL DEFAULT now(),
   processed_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT paystack_webhook_events_outcome_check
-    CHECK (outcome IN ('credited', 'unmatched', 'rejected', 'needs_review')),
+    CHECK (outcome IN ('credited', 'unmatched', 'rejected', 'needs_review', 'ignored')),
   CONSTRAINT paystack_webhook_events_body_sha256_check
     CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),
   CONSTRAINT paystack_webhook_events_amounts_check
