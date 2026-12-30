@@ -146,13 +146,6 @@ function referenceFromEvent(event: Record<string, unknown>): string | null {
     : null;
 }
 
-function verifiedData(value: unknown): VerifyData | null {
-  if (!isRecord(value) || value["status"] !== true || !isRecord(value["data"])) return null;
-  const data = value["data"];
-  if (data["status"] !== "success") return null;
-  return data as VerifyData;
-}
-
 async function existingFinalOutcome(db: Queryable, reference: string): Promise<PaystackFinalOutcome | null> {
   const result = await db.execute(sql<{ outcome: string }>`
     SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} LIMIT 1
