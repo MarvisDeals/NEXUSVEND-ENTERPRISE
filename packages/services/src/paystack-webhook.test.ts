@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
 
 import { createDb } from "@nexusvend/db";
+import { databaseSchema } from "@nexusvend/db/schema";
 import { assertTestDatabaseUrl } from "@nexusvend/db/testing/guard";
 import {
   createPaystackWebhookService,
@@ -183,14 +184,9 @@ describe("Paystack webhook raw-byte signature verification", () => {
 });
 
 describe("Paystack webhook money-in processing", () => {
-  it("registers both migration 004 tables in the Drizzle database schema", async () => {
-    const result = await pool.query<{ virtual_accounts: string | null; webhook_events: string | null }>(
-      "SELECT to_regclass('paystack_virtual_accounts')::text AS virtual_accounts, to_regclass('paystack_webhook_events')::text AS webhook_events"
-    );
-    expect(result.rows[0]).toEqual({
-      virtual_accounts: "paystack_virtual_accounts",
-      webhook_events: "paystack_webhook_events"
-    });
+  it("registers both migration 004 tables in the Drizzle database schema", () => {
+    expect(databaseSchema).toHaveProperty("paystackVirtualAccounts");
+    expect(databaseSchema).toHaveProperty("paystackWebhookEvents");
   });
 
   it("acknowledges customer-identification events without an audit row", async () => {
