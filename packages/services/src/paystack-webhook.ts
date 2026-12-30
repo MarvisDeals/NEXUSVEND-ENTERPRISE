@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import type { Kobo } from "@nexusvend/core/money";
 import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
@@ -89,7 +90,7 @@ function headerValue(headers: Record<string, string | undefined>, name: string):
   return key ? headers[key] : undefined;
 }
 
-function digest(rawBody: Uint8Array): string {
+export function hashPaystackWebhookBody(rawBody: Buffer | Uint8Array): string {
   return createHash("sha256").update(rawBody).digest("hex");
 }
 
@@ -100,7 +101,7 @@ function safeEqualHex(expected: string, supplied: string): boolean {
   return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
 }
 
-function verifySignature(
+export function verifyPaystackWebhookSignature(
   rawBody: Uint8Array,
   headers: Record<string, string | undefined>,
   config: PaystackWebhookConfig
@@ -198,11 +199,11 @@ export function createPaystackWebhookService(options: {
 
   async function handle(input: PaystackWebhookInput): Promise<PaystackWebhookResult> {
     const rawBody = Buffer.from(input.rawBody);
-    const bodySha256 = digest(rawBody);
+    const bodySha256 = hashPaystackWebhookBody(rawBody);
     const maxBodyBytes = config.maxBodyBytes ?? 1_048_576;
     if (rawBody.byteLength > maxBodyBytes) return { status: 413, outcome: "invalid_body" };
 
-    if (!verifySignature(rawBody, input.headers, config)) {
+    if (!verifyPaystackWebhookSignature(rawBody, input.headers, config)) {
       return { status: 401, outcome: "unauthenticated" };
     }
 
@@ -342,7 +343,7 @@ export function createPaystackWebhookService(options: {
 
       const credit = await scopedLedger.creditWallet({
         walletId: wallet.walletId,
-        amountKobo: verifiedAmount as never,
+        amountKobo: verifiedAmount as Kobo,
         idempotencyKey: `paystack:${reference}`
       });
       if (!credit.ok) {

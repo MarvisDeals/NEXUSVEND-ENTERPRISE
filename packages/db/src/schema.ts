@@ -366,19 +366,8 @@ export const paystackVirtualAccounts = pgTable(
   (table) => [
     unique("paystack_virtual_accounts_user_id_key").on(table.userId),
     unique("paystack_virtual_accounts_customer_code_key").on(table.customerCode),
-    unique("paystack_virtual_accounts_account_number_key").on(table.accountNumber),
-    check("paystack_virtual_accounts_currency_check", sql`${table.currency} = 'NGN'`),
-    check("paystack_virtual_accounts_status_check", sql`${table.status} IN ('pending', 'active', 'failed', 'disabled')`),
-    check("paystack_virtual_accounts_customer_code_nonempty_check", sql`${table.customerCode} IS NULL OR length(btrim(${table.customerCode})) > 0`),
-    check("paystack_virtual_accounts_account_number_check", sql`${table.accountNumber} IS NULL OR ${table.accountNumber} ~ '^[0-9]{8,20}
-  users,
-  wallets,
-  walletHolds,
-  ledgerEntries,
-  otpChallenges,
-  sessions
-};
-`)
+    unique("paystack_virtual_accounts_account_number_key").on(table.accountNumber)
+    // CHECK constraints remain authoritative in migration 004.
   ]
 );
 
@@ -401,26 +390,18 @@ export const paystackWebhookEvents = pgTable(
     processedAt: timestamp("processed_at", { withTimezone: true, mode: "date" }).notNull().defaultNow()
   },
   (table) => [
-    index("paystack_webhook_events_outcome_received_idx").on(table.outcome, table.receivedAt),
-    check("paystack_webhook_events_outcome_check", sql`${table.outcome} IN ('credited', 'unmatched', 'rejected', 'needs_review')`),
-    check("paystack_webhook_events_body_sha256_check", sql`${table.bodySha256} ~ '^[0-9a-f]{64}
-  users,
-  wallets,
-  walletHolds,
-  ledgerEntries,
-  otpChallenges,
-  sessions
-};
-`),
-    check("paystack_webhook_events_amounts_check", sql`(${table.webhookAmountKobo} IS NULL OR ${table.webhookAmountKobo} > 0) AND (${table.verifiedAmountKobo} IS NULL OR ${table.verifiedAmountKobo} > 0) AND (${table.feesKobo} IS NULL OR ${table.feesKobo} >= 0)`),
-    check("paystack_webhook_events_credited_fields_check", sql`${table.outcome} <> 'credited' OR (${table.walletId} IS NOT NULL AND ${table.ledgerEntryId} IS NOT NULL AND ${table.verifiedAmountKobo} IS NOT NULL)`)
+    index("paystack_webhook_events_outcome_received_idx").on(table.outcome, table.receivedAt)
+    // CHECK constraints remain authoritative in migration 004.
   ]
 );
-\nexport const databaseSchema = {
+
+export const databaseSchema = {
   users,
   wallets,
   walletHolds,
   ledgerEntries,
   otpChallenges,
-  sessions
+  sessions,
+  paystackVirtualAccounts,
+  paystackWebhookEvents
 };
