@@ -491,4 +491,61 @@ describe("Paystack webhook money-in processing", () => {
       await pool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
     }
   });
+  it("records a successful dedicated-NUBAN charge with no DVA match as ignored", async () => {
+    const reference = "txn_" + randomUUID();
+    const unknownAccount = String(randomInt(10_000_000, 99_999_999));
+    const unknownCustomer = "CUS_" + randomUUID().replaceAll("-", "");
+    const { service } = makeService(async () => verified(reference, { accountNumber: unknownAccount, customerCode: unknownCustomer }));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, unknownAccount)))).toEqual({ status: 200, outcome: "ignored" });
+    expect((await readAudit(reference))?.outcome).toBe("ignored");
+  });
+
+  it("keeps a successful non-dedicated-NUBAN charge with no DVA match log-only", async () => {
+    const logger = vi.fn();
+    const reference = "txn_" + randomUUID();
+    const unknownAccount = String(randomInt(10_000_000, 99_999_999));
+    const unknownCustomer = "CUS_" + randomUUID().replaceAll("-", "");
+    const { service } = makeService(async () => verified(reference, { accountNumber: unknownAccount, customerCode: unknownCustomer }, { channel: "card" }), logger);
+    const input = signedInput(chargeEvent(reference, 2500, unknownAccount));
+    expect(await service.handle(input)).toEqual({ status: 200, outcome: "ignored" });
+    expect(await readAudit(reference)).toBeNull();
+    expect(logger).toHaveBeenCalledTimes(1);
+    expect(logger.mock.calls[0]?.[0]).toBe("event_type=charge.success body_sha256=" + hashPaystackWebhookBody(input.rawBody));
+  });
+
+  it("records a pending DVA match as needs_review without credit", async () => {
+    const destination = await createDestination("pending");
+    const reference = "txn_" + randomUUID();
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(0);
+  });
+
+  it("records a failed DVA match as needs_review without credit", async () => {
+    const destination = await createDestination("failed");
+    const reference = "txn_" + randomUUID();
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(0);
+  });
+
+  it("records a needs_review DVA match as needs_review without credit", async () => {
+    const destination = await createDestination("needs_review");
+    const reference = "txn_" + randomUUID();
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(0);
+  });
+
+  it("records a disabled DVA match as needs_review without credit", async () => {
+    const destination = await createDestination("disabled");
+    const reference = "txn_" + randomUUID();
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(0);
+  });
 });
