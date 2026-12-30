@@ -252,128 +252,121 @@ export function createPaystackWebhookService(options: {
       return { status: 503, outcome: "needs_review" };
     }
 
-    const data = verifiedData(verification);
-    if (!data) {
-      return db.transaction(async (tx) => {
-        const inserted = await tx.execute(sql<{ reference: string }>`
-          INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, outcome)
-          VALUES (${reference}, ${eventType}, ${bodySha256}, 'needs_review')
-          ON CONFLICT (reference) DO NOTHING
-          RETURNING reference
-        `);
-        const locked = await tx.execute(sql`
-          SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE
-        `);
-        const current: unknown = locked.rows[0]?.["outcome"];
-        if (inserted.rows.length === 0 && isFinalOutcome(current)) {
-          return { status: 200, outcome: current, replayed: true };
-        }
-        if (!current) throw new Error("Paystack audit row was not available after insert.");
-        await persistOutcome(tx, {
-          reference, eventType, bodySha256, webhookAmount: null, verifiedAmount: null,
-          fees: null, currency: null, outcome: "rejected", reason: "verification_not_successful"
-        });
-        return { status: 200, outcome: "rejected" };
-      });
-    }
-
+    const envelope = isRecord(verification) && verification["status"] === true && isRecord(verification["data"])
+      ? verification["data"] : null;
     const eventData = isRecord(parsed["data"]) ? parsed["data"] : {};
     const webhookAmount = safePositiveInteger(eventData["amount"]);
-    const verifiedAmount = safePositiveInteger(data.amount);
-    const fees = safeFee(data.fees);
-    const currency = typeof data.currency === "string" ? data.currency : null;
-    const verifiedReference = typeof data.reference === "string" ? data.reference : null;
-    const customerCode = isRecord(data.customer) && typeof data.customer.customer_code === "string"
-      ? data.customer.customer_code : null;
     const webhookAuthorization = isRecord(eventData["authorization"]) ? eventData["authorization"] : {};
     const accountNumber = typeof webhookAuthorization["receiver_bank_account_number"] === "string"
       ? webhookAuthorization["receiver_bank_account_number"] : null;
+    const customerCode = envelope && isRecord(envelope["customer"]) &&
+      typeof envelope["customer"]["customer_code"] === "string"
+      ? envelope["customer"]["customer_code"] : null;
 
     return db.transaction(async (tx) => {
-      const inserted = await tx.execute(sql<{ reference: string }>`
+      const accountMatch = accountNumber
+        ? await tx.execute(sql`SELECT id, user_id FROM paystack_virtual_accounts
+            WHERE account_number = ${accountNumber} AND status = 'active' LIMIT 1`)
+        : { rows: [] as Array<{ id: string; user_id: string }> };
+      const customerMatch = customerCode
+        ? await tx.execute(sql`SELECT id, user_id FROM paystack_virtual_accounts
+            WHERE customer_code = ${customerCode} AND status = 'active' LIMIT 1`)
+        : { rows: [] as Array<{ id: string; user_id: string }> };
+      const accountCandidate = accountMatch.rows[0] as { id?: unknown; user_id?: unknown } | undefined;
+      const customerCandidate = customerMatch.rows[0] as { id?: unknown; user_id?: unknown } | undefined;
+      const accountDva = accountCandidate && typeof accountCandidate.id === "string" && typeof accountCandidate.user_id === "string"
+        ? { id: accountCandidate.id, user_id: accountCandidate.user_id } : undefined;
+      const customerDva = customerCandidate && typeof customerCandidate.id === "string" && typeof customerCandidate.user_id === "string"
+        ? { id: customerCandidate.id, user_id: customerCandidate.user_id } : undefined;
+      const conflict = Boolean(accountDva && customerDva && accountDva.id !== customerDva.id);
+      const incompleteCrossCheck = Boolean(accountNumber && customerCode && Boolean(accountDva) !== Boolean(customerDva));
+      const dva = accountDva ?? customerDva;
+
+      const data = envelope && envelope["status"] === "success" ? envelope as VerifyData : null;
+      if (!data) {
+        const outcome: PaystackFinalOutcome = dva || conflict || incompleteCrossCheck ? "needs_review" : "rejected";
+        const reason = conflict ? "account_and_customer_resolve_to_different_accounts"
+          : incompleteCrossCheck ? "account_and_customer_cross_check_incomplete"
+          : dva ? "verification_not_successful_for_matched_account"
+          : "verification_not_successful_and_no_matching_account";
+        const inserted = await tx.execute(sql`
+          INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, outcome)
+          VALUES (${reference}, ${eventType}, ${bodySha256}, 'needs_review')
+          ON CONFLICT (reference) DO NOTHING RETURNING reference
+        `);
+        const locked = await tx.execute(sql`SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE`);
+        const current: unknown = locked.rows[0]?.["outcome"];
+        if (inserted.rows.length === 0 && isFinalOutcome(current)) return { status: 200, outcome: current, replayed: true };
+        if (!current) throw new Error("Paystack audit row was not available after insert.");
+        await persistOutcome(tx, {
+          reference, eventType, bodySha256, webhookAmount, verifiedAmount: null, fees: null,
+          currency: envelope && typeof envelope["currency"] === "string" ? envelope["currency"] : null,
+          outcome, reason,
+          ...(dva ? { dvaId: dva.id } : {})
+        });
+        return { status: 200, outcome };
+      }
+
+      // A successful charge with no DVA identity is intentionally ignored without an audit row.
+      if (!accountNumber && !customerCode) return { status: 200, outcome: "needs_review" };
+      if (!dva) return { status: 200, outcome: "ignored" };
+
+      const inserted = await tx.execute(sql`
         INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
         VALUES (${reference}, ${eventType}, ${bodySha256}, ${webhookAmount}, 'needs_review')
-        ON CONFLICT (reference) DO NOTHING
-        RETURNING reference
+        ON CONFLICT (reference) DO NOTHING RETURNING reference
       `);
-      const locked = await tx.execute(sql`
-        SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE
-      `);
+      const locked = await tx.execute(sql`SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE`);
       const current: unknown = locked.rows[0]?.["outcome"];
-      if (inserted.rows.length === 0 && isFinalOutcome(current)) {
-        return { status: 200, outcome: current, replayed: true };
-      }
+      if (inserted.rows.length === 0 && isFinalOutcome(current)) return { status: 200, outcome: current, replayed: true };
       if (!current) throw new Error("Paystack audit row was not available after insert.");
 
-      const finish = async (
-        outcome: PaystackFinalOutcome,
-        reason?: string,
-        dvaId?: string | null,
-        walletId?: string | null,
-        ledgerEntryId?: string | null
-      ) => {
+      const verifiedAmount = safePositiveInteger(data.amount);
+      const fees = safeFee(data.fees);
+      const currency = typeof data.currency === "string" ? data.currency : null;
+      const verifiedReference = typeof data.reference === "string" ? data.reference : null;
+      const finish = async (outcome: PaystackFinalOutcome, reason: string) => {
         await persistOutcome(tx, {
           reference, eventType, bodySha256, webhookAmount, verifiedAmount, fees, currency,
-          outcome,
-          ...(reason !== undefined ? { reason } : {}),
-          ...(dvaId !== undefined ? { dvaId } : {}),
-          ...(walletId !== undefined ? { walletId } : {}),
-          ...(ledgerEntryId !== undefined ? { ledgerEntryId } : {})
+          outcome, reason, dvaId: dva.id
         });
         return { status: 200, outcome };
       };
 
+      if (conflict) return finish("needs_review", "account_and_customer_resolve_to_different_accounts");
+      if (incompleteCrossCheck) return finish("needs_review", "account_and_customer_cross_check_incomplete");
       if (verifiedReference !== reference) return finish("needs_review", "verified_reference_mismatch");
-      if (!webhookAmount || !verifiedAmount) return finish("rejected", "invalid_amount");
+      if (!webhookAmount || !verifiedAmount) return finish("needs_review", "invalid_amount");
       if (webhookAmount !== verifiedAmount) return finish("needs_review", "webhook_verified_amount_mismatch");
-      if (currency !== "NGN") return finish("rejected", "unsupported_currency");
-      if (data.channel !== "dedicated_nuban") return finish("rejected", "unsupported_channel");
-
-      const accountMatch = accountNumber
-        ? await tx.execute(sql`
-            SELECT id, user_id FROM paystack_virtual_accounts
-            WHERE account_number = ${accountNumber} AND status = 'active' LIMIT 1
-          `)
-        : { rows: [] as Array<{ id: string; user_id: string }> };
-      const customerMatch = customerCode
-        ? await tx.execute(sql`
-            SELECT id, user_id FROM paystack_virtual_accounts
-            WHERE customer_code = ${customerCode} AND status = 'active' LIMIT 1
-          `)
-        : { rows: [] as Array<{ id: string; user_id: string }> };
-      const accountCandidate = accountMatch.rows[0];
-      const customerCandidate = customerMatch.rows[0];
-      const accountDva = accountCandidate &&
-        typeof accountCandidate["id"] === "string" && typeof accountCandidate["user_id"] === "string"
-        ? { id: accountCandidate["id"], user_id: accountCandidate["user_id"] }
-        : undefined;
-      const customerDva = customerCandidate &&
-        typeof customerCandidate["id"] === "string" && typeof customerCandidate["user_id"] === "string"
-        ? { id: customerCandidate["id"], user_id: customerCandidate["user_id"] }
-        : undefined;
-
-      if (accountDva && customerDva && accountDva.id !== customerDva.id) {
-        return finish("needs_review", "account_and_customer_resolve_to_different_accounts");
-      }
-      if (accountNumber && customerCode && Boolean(accountDva) !== Boolean(customerDva)) {
-        return finish("needs_review", "account_and_customer_cross_check_incomplete");
-      }
-      const dva = accountDva ?? customerDva;
-      if (!dva) return finish("unmatched", "virtual_account_not_found");
+      if (currency !== "NGN") return finish("needs_review", "unsupported_currency");
+      if (data.channel !== "dedicated_nuban") return finish("needs_review", "unsupported_channel");
 
       const scopedLedger = createLedgerService({ db: tx });
       const wallet = await scopedLedger.getWalletByUserId({ userId: dva.user_id });
-      if (!wallet) return finish("needs_review", "wallet_not_found", dva.id);
-
+      if (!wallet) {
+        await persistOutcome(tx, {
+          reference, eventType, bodySha256, webhookAmount, verifiedAmount, fees, currency,
+          outcome: "needs_review", reason: "wallet_not_found", dvaId: dva.id
+        });
+        return { status: 200, outcome: "needs_review" as const };
+      }
       const credit = await scopedLedger.creditWallet({
         walletId: wallet.walletId,
         amountKobo: verifiedAmount as Kobo,
         idempotencyKey: `paystack:${reference}`
       });
       if (!credit.ok) {
-        return finish("needs_review", credit.reason, dva.id, wallet.walletId);
+        await persistOutcome(tx, {
+          reference, eventType, bodySha256, webhookAmount, verifiedAmount, fees, currency,
+          outcome: "needs_review", reason: credit.reason, dvaId: dva.id, walletId: wallet.walletId
+        });
+        return { status: 200, outcome: "needs_review" as const };
       }
-      return finish("credited", undefined, dva.id, wallet.walletId, credit.ledgerEntryId);
+      await persistOutcome(tx, {
+        reference, eventType, bodySha256, webhookAmount, verifiedAmount, fees, currency,
+        outcome: "credited", dvaId: dva.id, walletId: wallet.walletId, ledgerEntryId: credit.ledgerEntryId
+      });
+      return { status: 200, outcome: "credited" as const };
     });
   }
 
