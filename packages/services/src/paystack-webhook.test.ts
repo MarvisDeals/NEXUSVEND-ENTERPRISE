@@ -461,7 +461,7 @@ describe("Paystack webhook money-in processing", () => {
     ["zero amount", { amount: 0 }],
     ["negative amount", { amount: -1 }],
     ["non-integer amount", { amount: 0.5 }]
-  ])("records needs_review with HTTP 200 and no credit for a matched DVA with %s", async (_case, overrides) => {
+  ] as Array<[string, Record<string, unknown>]>)("records needs_review with HTTP 200 and no credit for a matched DVA with %s", async (_case, overrides) => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => verified(reference, destination, overrides));
