@@ -10,7 +10,7 @@ type Database = NodePgDatabase<typeof databaseSchema>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Queryable = Pick<Transaction, "execute">;
 
-export type PaystackFinalOutcome = "credited" | "unmatched" | "rejected" | "needs_review";
+export type PaystackFinalOutcome = "credited" | "unmatched" | "rejected" | "needs_review" | "ignored";
 
 export interface PaystackWebhookConfig {
   webhookSecret?: string;
@@ -53,7 +53,8 @@ const FINAL_OUTCOMES = new Set<PaystackFinalOutcome>([
   "credited",
   "unmatched",
   "rejected",
-  "needs_review"
+  "needs_review",
+  "ignored"
 ]);
 
 function isFinalOutcome(value: unknown): value is PaystackFinalOutcome {
@@ -259,11 +260,11 @@ export function createPaystackWebhookService(options: {
     return db.transaction(async (tx) => {
       const accountMatch = accountNumber
         ? await tx.execute(sql`SELECT id, user_id FROM paystack_virtual_accounts
-            WHERE account_number = ${accountNumber} AND status = 'active' LIMIT 1`)
+            WHERE account_number = ${accountNumber} LIMIT 1`)
         : { rows: [] as Array<{ id: string; user_id: string }> };
       const customerMatch = customerCode
         ? await tx.execute(sql`SELECT id, user_id FROM paystack_virtual_accounts
-            WHERE customer_code = ${customerCode} AND status = 'active' LIMIT 1`)
+            WHERE customer_code = ${customerCode} LIMIT 1`)
         : { rows: [] as Array<{ id: string; user_id: string }> };
       const accountCandidate = accountMatch.rows[0] as { id?: unknown; user_id?: unknown } | undefined;
       const customerCandidate = customerMatch.rows[0] as { id?: unknown; user_id?: unknown } | undefined;
@@ -274,6 +275,10 @@ export function createPaystackWebhookService(options: {
       const conflict = Boolean(accountDva && customerDva && accountDva.id !== customerDva.id);
       const incompleteCrossCheck = Boolean(accountNumber && customerCode && Boolean(accountDva) !== Boolean(customerDva));
       const dva = accountDva ?? customerDva;
+      const dvaStatusCandidate = accountMatch.rows[0] as { status?: unknown } | undefined;
+      const customerStatusCandidate = customerMatch.rows[0] as { status?: unknown } | undefined;
+      const dvaStatus = typeof dvaStatusCandidate?.status === "string" ? dvaStatusCandidate.status
+        : typeof customerStatusCandidate?.status === "string" ? customerStatusCandidate.status : null;
 
       const data = envelope && envelope["status"] === "success" ? envelope as VerifyData : null;
       if (!data) {
@@ -318,8 +323,29 @@ export function createPaystackWebhookService(options: {
         });
         return { status: 200, outcome: "needs_review" as const };
       }
-      // A successful charge with identifiers that match no active DVA is ignored without an audit row.
-      if (!dva) return { status: 200, outcome: "ignored" };
+      // A successful dedicated-NUBAN charge with no DVA match is audited as ignored.
+      // Other channels with no DVA match remain log-only because they are not our DVA deposits.
+      if (!dva) {
+        if (data.channel !== "dedicated_nuban") {
+          logger.info("event_type=" + eventType + " body_sha256=" + bodySha256);
+          return { status: 200, outcome: "ignored" };
+        }
+        const insertedIgnored = await tx.execute(sql`
+          INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
+          VALUES (${reference}, ${eventType}, ${bodySha256}, ${webhookAmount}, 'needs_review')
+          ON CONFLICT (reference) DO NOTHING RETURNING reference
+        `);
+        const lockedIgnored = await tx.execute(sql`SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE`);
+        const currentIgnored: unknown = lockedIgnored.rows[0]?.["outcome"];
+        if (insertedIgnored.rows.length === 0 && isFinalOutcome(currentIgnored)) return { status: 200, outcome: currentIgnored, replayed: true };
+        if (!currentIgnored) throw new Error("Paystack audit row was not available after insert.");
+        await persistOutcome(tx, {
+          reference, eventType, bodySha256, webhookAmount, verifiedAmount, fees: safeFee(data.fees),
+          currency: typeof data.currency === "string" ? data.currency : null,
+          outcome: "ignored", reason: "dedicated_nuban_no_matching_virtual_account"
+        });
+        return { status: 200, outcome: "ignored" as const };
+      }
 
       const inserted = await tx.execute(sql`
         INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
@@ -344,6 +370,7 @@ export function createPaystackWebhookService(options: {
       };
 
       if (conflict) return finish("needs_review", "account_and_customer_resolve_to_different_accounts");
+      if (dvaStatus !== "active") return finish("needs_review", "matched_virtual_account_not_active");
       if (incompleteCrossCheck) return finish("needs_review", "account_and_customer_cross_check_incomplete");
       if (verifiedReference !== reference) return finish("needs_review", "verified_reference_mismatch");
       if (!webhookAmount || !verifiedAmount) return finish("needs_review", "invalid_amount");
