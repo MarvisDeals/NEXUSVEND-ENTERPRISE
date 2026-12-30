@@ -22,6 +22,7 @@ CREATE TABLE paystack_virtual_accounts (
     CHECK (account_number IS NULL OR account_number ~ '^[0-9]{8,20}$'),
   CONSTRAINT paystack_virtual_accounts_active_account_number_check
     CHECK (status <> 'active' OR account_number IS NOT NULL)
+);
 
 CREATE TABLE paystack_webhook_events (
   reference text PRIMARY KEY,
