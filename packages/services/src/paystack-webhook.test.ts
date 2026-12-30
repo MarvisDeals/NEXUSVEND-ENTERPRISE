@@ -214,7 +214,7 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = "txn_" + randomUUID();
     const { service } = makeService(async () => verified(reference, destination, { amount: 0.5 }));
-    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
@@ -364,11 +364,11 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const currencyReference = `txn_${randomUUID()}`;
     const currencyService = makeService(async () => verified(currencyReference, destination, { currency: "USD" })).service;
-    expect(await currencyService.handle(signedInput(chargeEvent(currencyReference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await currencyService.handle(signedInput(chargeEvent(currencyReference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
 
     const channelReference = `txn_${randomUUID()}`;
     const channelService = makeService(async () => verified(channelReference, destination, { channel: "card" })).service;
-    expect(await channelService.handle(signedInput(chargeEvent(channelReference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await channelService.handle(signedInput(chargeEvent(channelReference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
@@ -380,5 +380,113 @@ describe("Paystack webhook money-in processing", () => {
     input.headers["paystack-signature"] = signature(input.rawBody, randomBytes(48).toString("hex"));
     expect(await service.handle(input)).toEqual({ status: 401, outcome: "unauthenticated" });
     expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("records an idempotency_conflict from the ledger as needs_review with no second credit", async () => {
+    const destination = await createDestination();
+    const otherUser = await pool.query<{ id: string }>("INSERT INTO users (phone) VALUES ($1) RETURNING id", [`+2348${randomInt(100_000_000, 999_999_999)}`]);
+    const otherWallet = await pool.query<{ id: string }>("INSERT INTO wallets (user_id) VALUES ($1) RETURNING id", [otherUser.rows[0]?.id]);
+    const reference = `txn_${randomUUID()}`;
+    await pool.query(`INSERT INTO ledger_entries (wallet_id, type, amount_kobo, balance_after_kobo, held_after_kobo, idempotency_key)
+      VALUES ($1, 'credit', 100, 100, 0, $2)`, [otherWallet.rows[0]?.id, `paystack:${reference}`]);
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(0);
+    expect(await countReferenceEntries(reference)).toBe(1);
+  });
+
+  it("records wallet_not_found as needs_review with no credit", async () => {
+    const user = await pool.query<{ id: string }>("INSERT INTO users (phone) VALUES ($1) RETURNING id", [`+2348${randomInt(100_000_000, 999_999_999)}`]);
+    const accountNumber = String(randomInt(10_000_000, 99_999_999));
+    const customerCode = `CUS_${randomUUID()}`;
+    await pool.query("INSERT INTO paystack_virtual_accounts (user_id, customer_code, account_number) VALUES ($1, $2, $3)", [user.rows[0]?.id, customerCode, accountNumber]);
+    const reference = `txn_${randomUUID()}`;
+    const { service } = makeService(async () => verified(reference, { accountNumber, customerCode }));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await countReferenceEntries(reference)).toBe(0);
+  });
+
+  it("records balance_limit_exceeded as needs_review with no credit", async () => {
+    const destination = await createDestination();
+    await pool.query("UPDATE wallets SET balance_kobo = 9007199254740991 WHERE id = $1", [destination.walletId]);
+    const reference = `txn_${randomUUID()}`;
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(9007199254740991);
+    expect(await countReferenceEntries(reference)).toBe(0);
+  });
+
+  it("matches a DVA by customer code when the account number is absent", async () => {
+    const destination = await createDestination();
+    const reference = `txn_${randomUUID()}`;
+    const { service } = makeService(async () => verified(reference, destination));
+    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "credited" });
+    expect(await readBalance(destination.walletId)).toBe(2500);
+    expect((await readAudit(reference))?.outcome).toBe("credited");
+  });
+
+  it("records needs_review when neither account number nor customer code is present", async () => {
+    const reference = `txn_${randomUUID()}`;
+    const { service } = makeService(async () => ({
+      status: true, data: { status: "success", reference, amount: 2500, currency: "NGN", channel: "dedicated_nuban" }
+    }));
+    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+  });
+
+  it("records needs_review for a non-success verify status that matches one of our DVAs, and rejected when it matches none", async () => {
+    const destination = await createDestination();
+    const matchedReference = `txn_${randomUUID()}`;
+    const matched = makeService(async () => ({
+      status: true, data: { status: "failed", reference: matchedReference, customer: { customer_code: destination.customerCode } }
+    })).service;
+    expect(await matched.handle(signedInput(chargeEvent(matchedReference)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(matchedReference))?.outcome).toBe("needs_review");
+    const unmatchedReference = `txn_${randomUUID()}`;
+    const unmatched = makeService(async () => ({
+      status: true, data: { status: "failed", reference: unmatchedReference, customer: { customer_code: `CUS_${randomUUID()}` } }
+    })).service;
+    expect(await unmatched.handle(signedInput(chargeEvent(unmatchedReference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect((await readAudit(unmatchedReference))?.outcome).toBe("rejected");
+    expect(await readBalance(destination.walletId)).toBe(0);
+  });
+
+  it.each([
+    ["wrong channel", { channel: "card" }],
+    ["non-NGN currency", { currency: "USD" }],
+    ["zero amount", { amount: 0 }],
+    ["negative amount", { amount: -1 }],
+    ["non-integer amount", { amount: 0.5 }]
+  ])("records needs_review with HTTP 200 and no credit for a matched DVA with %s", async (_case, overrides) => {
+    const destination = await createDestination();
+    const reference = `txn_${randomUUID()}`;
+    const { service } = makeService(async () => verified(reference, destination, overrides));
+    const result = await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)));
+    expect(result).toEqual({ status: 200, outcome: "needs_review" });
+    expect((await readAudit(reference))?.outcome).toBe("needs_review");
+    expect(await readBalance(destination.walletId)).toBe(0);
+    expect(await countReferenceEntries(reference)).toBe(0);
+  });
+
+  it("rolls back the audit row and the ledger credit together when the transaction fails mid-way", async () => {
+    const destination = await createDestination();
+    const reference = `txn_${randomUUID()}`;
+    const functionName = `fail_paystack_audit_${randomUUID().replaceAll("-", "")}`;
+    const triggerName = `fail_paystack_audit_trigger_${randomUUID().replaceAll("-", "")}`;
+    await pool.query(`CREATE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`);
+    await pool.query(`CREATE TRIGGER ${triggerName} BEFORE UPDATE ON paystack_webhook_events FOR EACH ROW EXECUTE FUNCTION ${functionName}()`);
+    try {
+      const { service } = makeService(async () => verified(reference, destination));
+      await expect(service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).rejects.toThrow("forced audit failure");
+      expect(await readAudit(reference)).toBeNull();
+      expect(await readBalance(destination.walletId)).toBe(0);
+      expect(await countReferenceEntries(reference)).toBe(0);
+    } finally {
+      await pool.query(`DROP TRIGGER IF EXISTS ${triggerName} ON paystack_webhook_events`);
+      await pool.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
+    }
   });
 });
