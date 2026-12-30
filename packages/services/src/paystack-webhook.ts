@@ -305,7 +305,13 @@ export function createPaystackWebhookService(options: {
         return { status: 200, outcome };
       }
 
-      // Missing both DVA identifiers is ambiguous and must be retained for review.
+      // Non-dedicated channels without a DVA match are outside our deposit flow and remain log-only.
+      if (!dva && data.channel !== "dedicated_nuban") {
+        logger.info("event_type=" + eventType + " body_sha256=" + bodySha256);
+        return { status: 200, outcome: "ignored" };
+      }
+
+      // Missing both DVA identifiers on the dedicated-NUBAN path is ambiguous and must be retained for review.
       if (!accountNumber && !customerCode) {
         const inserted = await tx.execute(sql`
           INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
@@ -326,10 +332,7 @@ export function createPaystackWebhookService(options: {
       // A successful dedicated-NUBAN charge with no DVA match is audited as ignored.
       // Other channels with no DVA match remain log-only because they are not our DVA deposits.
       if (!dva) {
-        if (data.channel !== "dedicated_nuban") {
-          logger.info("event_type=" + eventType + " body_sha256=" + bodySha256);
-          return { status: 200, outcome: "ignored" };
-        }
+
         const insertedIgnored = await tx.execute(sql`
           INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
           VALUES (${reference}, ${eventType}, ${bodySha256}, ${webhookAmount}, 'needs_review')
