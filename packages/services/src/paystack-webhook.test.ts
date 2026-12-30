@@ -228,7 +228,7 @@ describe("Paystack webhook money-in processing", () => {
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
-  it("persists exactly the five final outcomes allowed by migration 004", async () => {
+  it("defines exactly the five final outcomes allowed by migration 004", async () => {
     const result = await pool.query<{ definition: string }>(
       "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname = $1",
       ["paystack_webhook_events_outcome_check"]
