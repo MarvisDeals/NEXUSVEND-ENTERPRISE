@@ -366,7 +366,8 @@ export const paystackVirtualAccounts = pgTable(
   (table) => [
     unique("paystack_virtual_accounts_user_id_key").on(table.userId),
     unique("paystack_virtual_accounts_customer_code_key").on(table.customerCode),
-    unique("paystack_virtual_accounts_account_number_key").on(table.accountNumber)
+    unique("paystack_virtual_accounts_account_number_key").on(table.accountNumber),
+    index("paystack_virtual_accounts_status_idx").on(table.status)
     // CHECK constraints remain authoritative in migration 004.
   ]
 );

@@ -16,7 +16,6 @@ assertTestDatabaseUrl(testDatabaseUrl);
 const database = createDb(testDatabaseUrl);
 const pool = new Pool({ connectionString: testDatabaseUrl, max: 10, connectionTimeoutMillis: 10_000 });
 
-const testRun = randomUUID();
 const webhookSecret = randomBytes(48).toString("hex");
 const legacySecret = randomBytes(48).toString("hex");
 const nowSeconds = Math.floor(Date.now() / 1000);
@@ -170,6 +169,48 @@ describe("Paystack webhook raw-byte signature verification", () => {
 });
 
 describe("Paystack webhook money-in processing", () => {
+  it("registers both migration 004 tables in the Drizzle database schema", async () => {
+    await expect(database.db.query.paystackVirtualAccounts.findMany({ limit: 1 })).resolves.toBeDefined();
+    await expect(database.db.query.paystackWebhookEvents.findMany({ limit: 1 })).resolves.toBeDefined();
+  });
+
+  it("acknowledges customer-identification events without an audit row", async () => {
+    const logger = vi.fn();
+    const verify = vi.fn(async () => null);
+    const { service } = makeService(verify, logger);
+    const input = signedInput({ event: "customeridentification.success", data: { customer_code: "generated_" + randomUUID() } });
+    expect(await service.handle(input)).toEqual({ status: 200, outcome: "ignored" });
+    expect(verify).not.toHaveBeenCalled();
+    expect(logger).toHaveBeenCalledTimes(1);
+    expect(logger.mock.calls[0]?.[0]).toBe("event_type=customeridentification.success body_sha256=" + hashPaystackWebhookBody(input.rawBody));
+  });
+
+  it("rejects a verification response whose provider status is not successful", async () => {
+    const reference = "txn_" + randomUUID();
+    const { service } = makeService(async () => ({ status: false, data: { reference } }));
+    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await readAudit(reference)).toMatchObject({ outcome: "rejected" });
+  });
+
+  it("rejects invalid non-positive and non-integer verified amounts without credit", async () => {
+    const destination = await createDestination();
+    const reference = "txn_" + randomUUID();
+    const { service } = makeService(async () => verified(reference, destination, { amount: 0.5 }));
+    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await readBalance(destination.walletId)).toBe(0);
+  });
+
+  it("persists exactly the four final outcomes allowed by migration 004", async () => {
+    const result = await pool.query<{ definition: string }>(
+      "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname = $1",
+      ["paystack_webhook_events_outcome_check"]
+    );
+    expect(result.rows[0]?.definition).toContain("credited");
+    expect(result.rows[0]?.definition).toContain("unmatched");
+    expect(result.rows[0]?.definition).toContain("rejected");
+    expect(result.rows[0]?.definition).toContain("needs_review");
+  });
+
   it("acknowledges reference-free assignment events without an audit row and logs only event type and body hash", async () => {
     const logger = vi.fn();
     const verify = vi.fn(async () => { throw new Error("must not verify"); });

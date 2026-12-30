@@ -21,6 +21,10 @@
     "./ledger": {
       "types": "./src/ledger.ts",
       "import": "./dist/ledger.js"
+    },
+    "./paystack-webhook": {
+      "types": "./src/paystack-webhook.ts",
+      "import": "./dist/paystack-webhook.js"
     }
   },
   "scripts": {
