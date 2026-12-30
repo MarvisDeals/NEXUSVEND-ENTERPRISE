@@ -323,7 +323,7 @@ describe("Paystack webhook money-in processing", () => {
     const reference = `txn_${randomUUID()}`;
     const verify = vi.fn(async () => verified(reference, destination));
     const { service } = makeService(verify);
-    const input = signedInput(chargeEvent(reference));
+    const input = signedInput(chargeEvent(reference, 2500, destination.accountNumber));
     await service.handle(input);
     verify.mockClear();
     const replay = await service.handle(input);
@@ -337,7 +337,7 @@ describe("Paystack webhook money-in processing", () => {
     const reference = `txn_${randomUUID()}`;
     const verify = vi.fn(async () => verified(reference, destination));
     const { service } = makeService(verify);
-    const input = signedInput(chargeEvent(reference));
+    const input = signedInput(chargeEvent(reference, 2500, destination.accountNumber));
     const results = await Promise.all(Array.from({ length: 10 }, () => service.handle(input)));
     expect(results.every((result) => result.status === 200 && result.outcome === "credited")).toBe(true);
     expect(await countReferenceEntries(reference)).toBe(1);
