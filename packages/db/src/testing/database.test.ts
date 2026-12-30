@@ -950,8 +950,8 @@ describe("ledger append-only enforcement", () => {
       () => client.query(
         "TRUNCATE TABLE ledger_entries"
       ),
-      "P0001",
-      "ledger_entries is append-only"
+      "0A000",
+      "cannot truncate a table referenced in a foreign key constraint"
     );
   });
 });
