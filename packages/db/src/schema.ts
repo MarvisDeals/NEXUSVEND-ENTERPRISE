@@ -350,7 +350,73 @@ export const sessions = pgTable(
   ]
 );
 
-export const databaseSchema = {
+
+export const paystackVirtualAccounts = pgTable(
+  "paystack_virtual_accounts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+    customerCode: text("customer_code"),
+    accountNumber: text("account_number"),
+    currency: text("currency").notNull().default("NGN"),
+    status: text("status").notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow()
+  },
+  (table) => [
+    unique("paystack_virtual_accounts_user_id_key").on(table.userId),
+    unique("paystack_virtual_accounts_customer_code_key").on(table.customerCode),
+    unique("paystack_virtual_accounts_account_number_key").on(table.accountNumber),
+    check("paystack_virtual_accounts_currency_check", sql`${table.currency} = 'NGN'`),
+    check("paystack_virtual_accounts_status_check", sql`${table.status} IN ('pending', 'active', 'failed', 'disabled')`),
+    check("paystack_virtual_accounts_customer_code_nonempty_check", sql`${table.customerCode} IS NULL OR length(btrim(${table.customerCode})) > 0`),
+    check("paystack_virtual_accounts_account_number_check", sql`${table.accountNumber} IS NULL OR ${table.accountNumber} ~ '^[0-9]{8,20}
+  users,
+  wallets,
+  walletHolds,
+  ledgerEntries,
+  otpChallenges,
+  sessions
+};
+`)
+  ]
+);
+
+export const paystackWebhookEvents = pgTable(
+  "paystack_webhook_events",
+  {
+    reference: text("reference").primaryKey(),
+    eventType: text("event_type").notNull(),
+    bodySha256: text("body_sha256").notNull(),
+    webhookAmountKobo: bigint("webhook_amount_kobo", { mode: "number" }),
+    verifiedAmountKobo: bigint("verified_amount_kobo", { mode: "number" }),
+    feesKobo: bigint("fees_kobo", { mode: "number" }),
+    currency: text("currency"),
+    virtualAccountId: uuid("virtual_account_id").references(() => paystackVirtualAccounts.id, { onDelete: "restrict" }),
+    walletId: uuid("wallet_id").references(() => wallets.id, { onDelete: "restrict" }),
+    ledgerEntryId: uuid("ledger_entry_id").references(() => ledgerEntries.id, { onDelete: "restrict" }),
+    outcome: text("outcome").notNull(),
+    reviewReason: text("review_reason"),
+    receivedAt: timestamp("received_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    processedAt: timestamp("processed_at", { withTimezone: true, mode: "date" }).notNull().defaultNow()
+  },
+  (table) => [
+    index("paystack_webhook_events_outcome_received_idx").on(table.outcome, table.receivedAt),
+    check("paystack_webhook_events_outcome_check", sql`${table.outcome} IN ('credited', 'unmatched', 'rejected', 'needs_review')`),
+    check("paystack_webhook_events_body_sha256_check", sql`${table.bodySha256} ~ '^[0-9a-f]{64}
+  users,
+  wallets,
+  walletHolds,
+  ledgerEntries,
+  otpChallenges,
+  sessions
+};
+`),
+    check("paystack_webhook_events_amounts_check", sql`(${table.webhookAmountKobo} IS NULL OR ${table.webhookAmountKobo} > 0) AND (${table.verifiedAmountKobo} IS NULL OR ${table.verifiedAmountKobo} > 0) AND (${table.feesKobo} IS NULL OR ${table.feesKobo} >= 0)`),
+    check("paystack_webhook_events_credited_fields_check", sql`${table.outcome} <> 'credited' OR (${table.walletId} IS NOT NULL AND ${table.ledgerEntryId} IS NOT NULL AND ${table.verifiedAmountKobo} IS NOT NULL)`)
+  ]
+);
+\nexport const databaseSchema = {
   users,
   wallets,
   walletHolds,
