@@ -263,7 +263,7 @@ export function createPaystackWebhookService(options: {
             WHERE account_number = ${accountNumber} LIMIT 1`)
         : { rows: [] as Array<{ id: string; user_id: string }> };
       const customerMatch = customerCode
-        ? await tx.execute(sql`SELECT id, user_id FROM paystack_virtual_accounts
+        ? await tx.execute(sql`SELECT id, user_id, status FROM paystack_virtual_accounts
             WHERE customer_code = ${customerCode} LIMIT 1`)
         : { rows: [] as Array<{ id: string; user_id: string }> };
       const accountCandidate = accountMatch.rows[0] as { id?: unknown; user_id?: unknown } | undefined;
