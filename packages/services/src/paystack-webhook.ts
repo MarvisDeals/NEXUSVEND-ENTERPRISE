@@ -249,16 +249,20 @@ export function createPaystackWebhookService(options: {
     const data = verifiedData(verification);
     if (!data) {
       return db.transaction(async (tx) => {
-        await tx.execute(sql`
+        const inserted = await tx.execute(sql<{ reference: string }>`
           INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, outcome)
           VALUES (${reference}, ${eventType}, ${bodySha256}, 'needs_review')
           ON CONFLICT (reference) DO NOTHING
+          RETURNING reference
         `);
         const locked = await tx.execute(sql<AuditRow>`
           SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE
         `);
         const current = locked.rows[0]?.outcome;
-        if (current && FINAL_OUTCOMES.has(current)) return { status: 200, outcome: current, replayed: true };
+        if (inserted.rows.length === 0 && current && FINAL_OUTCOMES.has(current)) {
+          return { status: 200, outcome: current, replayed: true };
+        }
+        if (!current) throw new Error("Paystack audit row was not available after insert.");
         await persistOutcome(tx, {
           reference, eventType, bodySha256, webhookAmount: null, verifiedAmount: null,
           fees: null, currency: null, outcome: "rejected", reason: "verification_not_successful"
@@ -280,18 +284,20 @@ export function createPaystackWebhookService(options: {
       ? data.authorization.receiver_bank_account_number : null;
 
     return db.transaction(async (tx) => {
-      await tx.execute(sql`
+      const inserted = await tx.execute(sql<{ reference: string }>`
         INSERT INTO paystack_webhook_events (reference, event_type, body_sha256, webhook_amount_kobo, outcome)
         VALUES (${reference}, ${eventType}, ${bodySha256}, ${webhookAmount}, 'needs_review')
         ON CONFLICT (reference) DO NOTHING
+        RETURNING reference
       `);
       const locked = await tx.execute(sql<AuditRow>`
         SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE
       `);
       const current = locked.rows[0]?.outcome;
-      if (current && FINAL_OUTCOMES.has(current)) {
+      if (inserted.rows.length === 0 && current && FINAL_OUTCOMES.has(current)) {
         return { status: 200, outcome: current, replayed: true };
       }
+      if (!current) throw new Error("Paystack audit row was not available after insert.");
 
       const finish = async (
         outcome: PaystackFinalOutcome,
