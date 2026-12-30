@@ -38,14 +38,6 @@ export interface PaystackWebhookResult {
   replayed?: boolean;
 }
 
-interface AuditRow {
-  outcome: PaystackFinalOutcome;
-}
-
-interface DvaRow {
-  id: string;
-  user_id: string;
-}
 
 interface VerifyData {
   status?: unknown;
@@ -63,6 +55,10 @@ const FINAL_OUTCOMES = new Set<PaystackFinalOutcome>([
   "rejected",
   "needs_review"
 ]);
+
+function isFinalOutcome(value: unknown): value is PaystackFinalOutcome {
+  return typeof value === "string" && FINAL_OUTCOMES.has(value as PaystackFinalOutcome);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -161,10 +157,8 @@ async function existingFinalOutcome(db: Queryable, reference: string): Promise<P
   const result = await db.execute(sql<{ outcome: string }>`
     SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} LIMIT 1
   `);
-  const outcome = result.rows[0]?.outcome;
-  return typeof outcome === "string" && FINAL_OUTCOMES.has(outcome as PaystackFinalOutcome)
-    ? outcome as PaystackFinalOutcome
-    : null;
+  const outcome: unknown = result.rows[0]?.["outcome"];
+  return isFinalOutcome(outcome) ? outcome : null;
 }
 
 async function persistOutcome(
@@ -267,11 +261,11 @@ export function createPaystackWebhookService(options: {
           ON CONFLICT (reference) DO NOTHING
           RETURNING reference
         `);
-        const locked = await tx.execute(sql<AuditRow>`
+        const locked = await tx.execute(sql`
           SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE
         `);
-        const current = locked.rows[0]?.outcome;
-        if (inserted.rows.length === 0 && current && FINAL_OUTCOMES.has(current)) {
+        const current: unknown = locked.rows[0]?.["outcome"];
+        if (inserted.rows.length === 0 && isFinalOutcome(current)) {
           return { status: 200, outcome: current, replayed: true };
         }
         if (!current) throw new Error("Paystack audit row was not available after insert.");
@@ -302,11 +296,11 @@ export function createPaystackWebhookService(options: {
         ON CONFLICT (reference) DO NOTHING
         RETURNING reference
       `);
-      const locked = await tx.execute(sql<AuditRow>`
+      const locked = await tx.execute(sql`
         SELECT outcome FROM paystack_webhook_events WHERE reference = ${reference} FOR UPDATE
       `);
-      const current = locked.rows[0]?.outcome;
-      if (inserted.rows.length === 0 && current && FINAL_OUTCOMES.has(current)) {
+      const current: unknown = locked.rows[0]?.["outcome"];
+      if (inserted.rows.length === 0 && isFinalOutcome(current)) {
         return { status: 200, outcome: current, replayed: true };
       }
       if (!current) throw new Error("Paystack audit row was not available after insert.");
@@ -320,7 +314,11 @@ export function createPaystackWebhookService(options: {
       ) => {
         await persistOutcome(tx, {
           reference, eventType, bodySha256, webhookAmount, verifiedAmount, fees, currency,
-          outcome, reason, dvaId, walletId, ledgerEntryId
+          outcome,
+          ...(reason !== undefined ? { reason } : {}),
+          ...(dvaId !== undefined ? { dvaId } : {}),
+          ...(walletId !== undefined ? { walletId } : {}),
+          ...(ledgerEntryId !== undefined ? { ledgerEntryId } : {})
         });
         return { status: 200, outcome };
       };
@@ -332,19 +330,27 @@ export function createPaystackWebhookService(options: {
       if (data.channel !== "dedicated_nuban") return finish("rejected", "unsupported_channel");
 
       const accountMatch = accountNumber
-        ? await tx.execute(sql<DvaRow>`
+        ? await tx.execute(sql`
             SELECT id, user_id FROM paystack_virtual_accounts
             WHERE account_number = ${accountNumber} AND status = 'active' LIMIT 1
           `)
         : { rows: [] as DvaRow[] };
       const customerMatch = customerCode
-        ? await tx.execute(sql<DvaRow>`
+        ? await tx.execute(sql`
             SELECT id, user_id FROM paystack_virtual_accounts
             WHERE customer_code = ${customerCode} AND status = 'active' LIMIT 1
           `)
         : { rows: [] as DvaRow[] };
-      const accountDva = accountMatch.rows[0];
-      const customerDva = customerMatch.rows[0];
+      const accountCandidate = accountMatch.rows[0];
+      const customerCandidate = customerMatch.rows[0];
+      const accountDva = accountCandidate &&
+        typeof accountCandidate["id"] === "string" && typeof accountCandidate["user_id"] === "string"
+        ? { id: accountCandidate["id"], user_id: accountCandidate["user_id"] }
+        : undefined;
+      const customerDva = customerCandidate &&
+        typeof customerCandidate["id"] === "string" && typeof customerCandidate["user_id"] === "string"
+        ? { id: customerCandidate["id"], user_id: customerCandidate["user_id"] }
+        : undefined;
 
       if (accountDva && customerDva && accountDva.id !== customerDva.id) {
         return finish("needs_review", "account_and_customer_resolve_to_different_accounts");
