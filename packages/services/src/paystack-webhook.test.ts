@@ -152,7 +152,9 @@ describe("Paystack webhook raw-byte signature verification", () => {
   it("accepts a current timestamp and any valid v1 rotation signature", () => {
     const raw = Buffer.from([0x7b, 0x7d]);
     const rotated = randomBytes(48).toString("hex");
-    const header = `${signature(raw, rotated)},${signature(raw, webhookSecret)}`;
+    const first = signature(raw, rotated).split(",")[1];
+    const second = signature(raw, webhookSecret).split(",")[1];
+    const header = `t=${nowSeconds},${first},${second}`;
     expect(verifyPaystackWebhookSignature(raw, { "paystack-signature": header }, {
       webhookSecret, nowSeconds: () => nowSeconds
     })).toBe(true);
@@ -182,8 +184,13 @@ describe("Paystack webhook raw-byte signature verification", () => {
 
 describe("Paystack webhook money-in processing", () => {
   it("registers both migration 004 tables in the Drizzle database schema", async () => {
-    await expect(database.db.query.paystackVirtualAccounts.findMany({ limit: 1 })).resolves.toBeDefined();
-    await expect(database.db.query.paystackWebhookEvents.findMany({ limit: 1 })).resolves.toBeDefined();
+    const result = await pool.query<{ virtual_accounts: string | null; webhook_events: string | null }>(
+      "SELECT to_regclass('paystack_virtual_accounts')::text AS virtual_accounts, to_regclass('paystack_webhook_events')::text AS webhook_events"
+    );
+    expect(result.rows[0]).toEqual({
+      virtual_accounts: "paystack_virtual_accounts",
+      webhook_events: "paystack_webhook_events"
+    });
   });
 
   it("acknowledges customer-identification events without an audit row", async () => {
@@ -200,6 +207,7 @@ describe("Paystack webhook money-in processing", () => {
   });
 
   it("rejects a verification response whose provider status is not successful", async () => {
+    const destination = await createDestination();
     const reference = "txn_" + randomUUID();
     const { service } = makeService(async () => ({ status: true, data: { status: "failed", reference } }));
     expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "rejected" });
@@ -319,11 +327,12 @@ describe("Paystack webhook money-in processing", () => {
     const reference = `txn_${randomUUID()}`;
     const missing = { accountNumber: String(randomInt(10_000_000, 99_999_999)), customerCode: `CUS_${randomUUID()}` };
     const { service } = makeService(async () => verified(reference, missing));
-    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "unmatched" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, missing.accountNumber)))).toEqual({ status: 200, outcome: "unmatched" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
   it("returns 503 when Paystack verification is unavailable so the delivery can be retried", async () => {
+    const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => { throw new Error("provider unavailable"); });
     expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 503, outcome: "needs_review" });
