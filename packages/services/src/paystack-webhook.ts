@@ -305,6 +305,10 @@ export function createPaystackWebhookService(options: {
         return { status: 200, outcome };
       }
 
+      const verifiedAmount = safePositiveInteger(data.amount);
+      const fees = safeFee(data.fees);
+      const currency = typeof data.currency === "string" ? data.currency : null;
+
       // Non-dedicated channels without a DVA match are outside our deposit flow and remain log-only.
       if (!dva && data.channel !== "dedicated_nuban") {
         logger.info("event_type=" + eventType + " body_sha256=" + bodySha256);
@@ -323,8 +327,8 @@ export function createPaystackWebhookService(options: {
         if (inserted.rows.length === 0 && isFinalOutcome(current)) return { status: 200, outcome: current, replayed: true };
         if (!current) throw new Error("Paystack audit row was not available after insert.");
         await persistOutcome(tx, {
-          reference, eventType, bodySha256, webhookAmount, verifiedAmount: safePositiveInteger(envelope["amount"]),
-          fees: safeFee(envelope["fees"]), currency: typeof envelope["currency"] === "string" ? envelope["currency"] : null,
+          reference, eventType, bodySha256, webhookAmount, verifiedAmount,
+          fees, currency,
           outcome: "needs_review", reason: "missing_virtual_account_identifiers"
         });
         return { status: 200, outcome: "needs_review" as const };
@@ -360,9 +364,6 @@ export function createPaystackWebhookService(options: {
       if (inserted.rows.length === 0 && isFinalOutcome(current)) return { status: 200, outcome: current, replayed: true };
       if (!current) throw new Error("Paystack audit row was not available after insert.");
 
-      const verifiedAmount = safePositiveInteger(data.amount);
-      const fees = safeFee(data.fees);
-      const currency = typeof data.currency === "string" ? data.currency : null;
       const verifiedReference = typeof data.reference === "string" ? data.reference : null;
       const finish = async (outcome: PaystackFinalOutcome, reason: string) => {
         await persistOutcome(tx, {

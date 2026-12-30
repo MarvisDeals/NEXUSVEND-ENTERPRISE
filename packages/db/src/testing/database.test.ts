@@ -948,10 +948,10 @@ describe("ledger append-only enforcement", () => {
 
     await expectPgFailure(
       () => client.query(
-        "TRUNCATE TABLE ledger_entries"
+        "TRUNCATE TABLE ledger_entries CASCADE"
       ),
-      "0A000",
-      "cannot truncate a table referenced in a foreign key constraint"
+      "P0001",
+      "ledger_entries is append-only"
     );
   });
 });

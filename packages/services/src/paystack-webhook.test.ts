@@ -139,6 +139,16 @@ async function countReferenceEntries(reference: string): Promise<number> {
   return Number(result.rows[0]?.count ?? "0");
 }
 
+function errorChainContains(error: unknown, expected: string, seen = new Set<object>()): boolean {
+  if (error instanceof Error && error.message.includes(expected)) return true;
+  if (typeof error !== "object" || error === null || seen.has(error)) return false;
+  seen.add(error);
+  const nested = error as { cause?: unknown; originalError?: unknown; driverError?: unknown };
+  return errorChainContains(nested.cause, expected, seen) ||
+    errorChainContains(nested.originalError, expected, seen) ||
+    errorChainContains(nested.driverError, expected, seen);
+}
+
 afterAll(async () => {
   await database.close();
   await pool.end();
@@ -223,11 +233,9 @@ describe("Paystack webhook money-in processing", () => {
       "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname = $1",
       ["paystack_webhook_events_outcome_check"]
     );
-    expect(result.rows[0]?.definition).toContain("credited");
-    expect(result.rows[0]?.definition).toContain("unmatched");
-    expect(result.rows[0]?.definition).toContain("rejected");
-    expect(result.rows[0]?.definition).toContain("needs_review");
-    expect(result.rows[0]?.definition).toContain("ignored");
+    const outcomes = [...(result.rows[0]?.definition ?? "").matchAll(/'([^']+)'/g)]
+      .map((match) => match[1]);
+    expect(outcomes).toEqual(["credited", "unmatched", "rejected", "needs_review", "ignored"]);
   });
 
   it("acknowledges reference-free assignment events without an audit row and logs only event type and body hash", async () => {
@@ -482,7 +490,14 @@ describe("Paystack webhook money-in processing", () => {
     await pool.query(`CREATE TRIGGER ${triggerName} BEFORE UPDATE ON paystack_webhook_events FOR EACH ROW EXECUTE FUNCTION ${functionName}()`);
     try {
       const { service } = makeService(async () => verified(reference, destination));
-      await expect(service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).rejects.toThrow("forced audit failure");
+      let failure: unknown;
+      try {
+        await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)));
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeDefined();
+      expect(errorChainContains(failure, "forced audit failure")).toBe(true);
       expect(await readAudit(reference)).toBeNull();
       expect(await readBalance(destination.walletId)).toBe(0);
       expect(await countReferenceEntries(reference)).toBe(0);

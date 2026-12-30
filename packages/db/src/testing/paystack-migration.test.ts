@@ -35,6 +35,20 @@ async function insertEvent(overrides: {
   );
 }
 
+async function expectCheckViolation(operation: () => Promise<unknown>): Promise<void> {
+  await client.query("SAVEPOINT expected_check_violation");
+  let caught: unknown;
+  try {
+    await operation();
+  } catch (error) {
+    caught = error;
+  } finally {
+    await client.query("ROLLBACK TO SAVEPOINT expected_check_violation");
+    await client.query("RELEASE SAVEPOINT expected_check_violation");
+  }
+  expect(caught).toMatchObject({ code: "23514" });
+}
+
 beforeEach(async () => {
   await runMigrations(testDatabaseUrl);
   client = await pool.connect();
@@ -48,16 +62,24 @@ afterEach(async () => {
 afterAll(async () => { await pool.end(); });
 
 describe("Paystack migration 004 database CHECK constraints", () => {
-  it("accepts exactly the five migration 004 outcomes and rejects other values", async () => {
-    for (const outcome of ["credited", "unmatched", "rejected", "needs_review", "ignored"]) {
-      await insertEvent({ outcome });
-    }
-    await expect(insertEvent({ outcome: "unknown" })).rejects.toMatchObject({ code: "23514" });
+  it("defines exactly the five migration 004 outcomes and rejects other values", async () => {
+    const result = await client.query<{ definition: string }>(
+      `SELECT pg_get_constraintdef(oid) AS definition
+       FROM pg_constraint
+       WHERE conname = 'paystack_webhook_events_outcome_check'`
+    );
+    const definition = result.rows[0]?.definition;
+    expect(definition).toBeDefined();
+    const outcomes = [...(definition ?? "").matchAll(/'([^']+)'/g)]
+      .map((match) => match[1]);
+    expect(outcomes).toEqual(["credited", "unmatched", "rejected", "needs_review", "ignored"]);
+
+    await expectCheckViolation(() => insertEvent({ outcome: "unknown" }));
   });
 
   it("rejects body hashes that are not 64 lowercase hexadecimal characters", async () => {
-    await expect(insertEvent({ bodySha256: "A".repeat(64) })).rejects.toMatchObject({ code: "23514" });
-    await expect(insertEvent({ bodySha256: "not-a-sha256" })).rejects.toMatchObject({ code: "23514" });
+    await expectCheckViolation(() => insertEvent({ bodySha256: "A".repeat(64) }));
+    await expectCheckViolation(() => insertEvent({ bodySha256: "not-a-sha256" }));
   });
 
   it("rejects negative fees", async () => {
