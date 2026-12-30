@@ -334,13 +334,13 @@ export function createPaystackWebhookService(options: {
             SELECT id, user_id FROM paystack_virtual_accounts
             WHERE account_number = ${accountNumber} AND status = 'active' LIMIT 1
           `)
-        : { rows: [] as DvaRow[] };
+        : { rows: [] as Array<{ id: string; user_id: string }> };
       const customerMatch = customerCode
         ? await tx.execute(sql`
             SELECT id, user_id FROM paystack_virtual_accounts
             WHERE customer_code = ${customerCode} AND status = 'active' LIMIT 1
           `)
-        : { rows: [] as DvaRow[] };
+        : { rows: [] as Array<{ id: string; user_id: string }> };
       const accountCandidate = accountMatch.rows[0];
       const customerCandidate = customerMatch.rows[0];
       const accountDva = accountCandidate &&
