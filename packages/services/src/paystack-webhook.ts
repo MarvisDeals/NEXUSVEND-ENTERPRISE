@@ -55,7 +55,6 @@ interface VerifyData {
   channel?: unknown;
   fees?: unknown;
   customer?: { customer_code?: unknown } | null;
-  authorization?: { receiver_bank_account_number?: unknown } | null;
 }
 
 const FINAL_OUTCOMES = new Set<PaystackFinalOutcome>([
@@ -108,12 +107,23 @@ export function verifyPaystackWebhookSignature(
 ): boolean {
   const modern = headerValue(headers, "paystack-signature");
   if (modern && config.webhookSecret) {
-    const parts = modern.split(/[,;]/).map((part) => part.trim());
-    const timestamp = parts.find((part) => part.startsWith("t="))?.slice(2);
-    const signatures = parts
-      .filter((part) => part.startsWith("v1="))
-      .map((part) => part.slice(3));
-    if (!timestamp || !/^[0-9]{1,12}$/.test(timestamp) || signatures.length === 0) return false;
+    let timestamp: string | undefined;
+    const signatures: string[] = [];
+    for (const part of modern.split(",")) {
+      const separator = part.indexOf("=");
+      if (separator < 0) continue;
+      const key = part.slice(0, separator).trim();
+      const value = part.slice(separator + 1).trim();
+      if (key === "t") {
+        if (timestamp !== undefined || !/^[0-9]{1,12}$/.test(value)) return false;
+        timestamp = value;
+      } else if (key === "v1") {
+        const keySeparator = value.indexOf(":");
+        if (keySeparator <= 0) continue;
+        signatures.push(value.slice(keySeparator + 1));
+      }
+    }
+    if (!timestamp || signatures.length === 0) return false;
     const timestampSeconds = Number(timestamp);
     const nowSeconds = (config.nowSeconds ?? (() => Math.floor(Date.now() / 1000)))();
     if (!Number.isSafeInteger(nowSeconds) || Math.abs(nowSeconds - timestampSeconds) > 300) return false;
@@ -279,9 +289,9 @@ export function createPaystackWebhookService(options: {
     const verifiedReference = typeof data.reference === "string" ? data.reference : null;
     const customerCode = isRecord(data.customer) && typeof data.customer.customer_code === "string"
       ? data.customer.customer_code : null;
-    const accountNumber = isRecord(data.authorization) &&
-      typeof data.authorization.receiver_bank_account_number === "string"
-      ? data.authorization.receiver_bank_account_number : null;
+    const webhookAuthorization = isRecord(eventData["authorization"]) ? eventData["authorization"] : {};
+    const accountNumber = typeof webhookAuthorization["receiver_bank_account_number"] === "string"
+      ? webhookAuthorization["receiver_bank_account_number"] : null;
 
     return db.transaction(async (tx) => {
       const inserted = await tx.execute(sql<{ reference: string }>`

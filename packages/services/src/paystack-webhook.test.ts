@@ -26,7 +26,8 @@ function signature(raw: Buffer, secret: string, timestamp = nowSeconds): string 
     .update(Buffer.from(".", "utf8"))
     .update(raw)
     .digest("hex");
-  return `t=${timestamp},v1=${digest}`;
+  const keyId = "whk_" + randomUUID().replaceAll("-", "");
+  return "t=" + timestamp + ",v1=" + keyId + ":" + digest;
 }
 
 function legacySignature(raw: Buffer, secret: string): string {
@@ -81,8 +82,15 @@ async function createDestination(): Promise<{ userId: string; walletId: string; 
   return { userId, walletId, dvaId, accountNumber, customerCode };
 }
 
-function chargeEvent(reference: string, amount = 2500) {
-  return { event: "charge.success", data: { reference, amount } };
+function chargeEvent(reference: string, amount = 2500, accountNumber?: string) {
+  return {
+    event: "charge.success",
+    data: {
+      reference,
+      amount,
+      ...(accountNumber ? { authorization: { receiver_bank_account_number: accountNumber } } : {})
+    }
+  };
 }
 
 function verified(reference: string, destination: { accountNumber: string; customerCode: string }, overrides: Record<string, unknown> = {}) {
@@ -96,7 +104,6 @@ function verified(reference: string, destination: { accountNumber: string; custo
       channel: "dedicated_nuban",
       fees: 100,
       customer: { customer_code: destination.customerCode },
-      authorization: { receiver_bank_account_number: destination.accountNumber },
       ...overrides
     }
   };
@@ -188,7 +195,7 @@ describe("Paystack webhook money-in processing", () => {
   it("rejects a verification response whose provider status is not successful", async () => {
     const reference = "txn_" + randomUUID();
     const { service } = makeService(async () => ({ status: false, data: { reference } }));
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "rejected" });
     expect(await readAudit(reference)).toMatchObject({ outcome: "rejected" });
   });
 
@@ -196,7 +203,7 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = "txn_" + randomUUID();
     const { service } = makeService(async () => verified(reference, destination, { amount: 0.5 }));
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "rejected" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "rejected" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
@@ -240,7 +247,7 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => verified(reference, destination));
-    const result = await service.handle(signedInput(chargeEvent(reference)));
+    const result = await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)));
     expect(result).toEqual({ status: 200, outcome: "credited" });
     expect(await readBalance(destination.walletId)).toBe(2500);
     expect(await countReferenceEntries(reference)).toBe(1);
@@ -253,7 +260,7 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => verified(reference, destination, { fees: Number.MAX_SAFE_INTEGER + 1 }));
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "credited" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "credited" });
     expect(await readBalance(destination.walletId)).toBe(2500);
     expect((await readAudit(reference))?.fees_kobo).toBeNull();
   });
@@ -262,7 +269,7 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => verified(`other_${randomUUID()}`, destination));
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
     expect(await readBalance(destination.walletId)).toBe(0);
     expect(await countReferenceEntries(reference)).toBe(0);
   });
@@ -271,7 +278,7 @@ describe("Paystack webhook money-in processing", () => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => verified(reference, destination, { amount: 2501 }));
-    expect(await service.handle(signedInput(chargeEvent(reference, 2500)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
@@ -283,7 +290,7 @@ describe("Paystack webhook money-in processing", () => {
       accountNumber: first.accountNumber,
       customerCode: second.customerCode
     }));
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "needs_review" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, first.accountNumber)))).toEqual({ status: 200, outcome: "needs_review" });
     expect(await readBalance(first.walletId)).toBe(0);
     expect(await readBalance(second.walletId)).toBe(0);
   });
@@ -293,14 +300,14 @@ describe("Paystack webhook money-in processing", () => {
     const reference = `txn_${randomUUID()}`;
     const missing = { accountNumber: String(randomInt(10_000_000, 99_999_999)), customerCode: `CUS_${randomUUID()}` };
     const { service } = makeService(async () => verified(reference, missing));
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 200, outcome: "unmatched" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "unmatched" });
     expect(await readBalance(destination.walletId)).toBe(0);
   });
 
   it("returns 503 when Paystack verification is unavailable so the delivery can be retried", async () => {
     const reference = `txn_${randomUUID()}`;
     const { service } = makeService(async () => { throw new Error("provider unavailable"); });
-    expect(await service.handle(signedInput(chargeEvent(reference)))).toEqual({ status: 503, outcome: "needs_review" });
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 503, outcome: "needs_review" });
   });
 
   it("returns an existing final outcome before making another verification request", async () => {
