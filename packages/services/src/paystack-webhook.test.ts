@@ -109,6 +109,11 @@ function verified(reference: string, destination: { accountNumber: string; custo
   };
 }
 
+async function countAuditRows(): Promise<number> {
+  const result = await pool.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM paystack_webhook_events");
+  return Number(result.rows[0]?.count ?? "0");
+}
+
 async function readAudit(reference: string) {
   const result = await pool.query<{ outcome: string; fees_kobo: string | null; verified_amount_kobo: string | null }>(
     "SELECT outcome, fees_kobo, verified_amount_kobo FROM paystack_webhook_events WHERE reference = $1",
@@ -185,11 +190,13 @@ describe("Paystack webhook money-in processing", () => {
     const logger = vi.fn();
     const verify = vi.fn(async () => null);
     const { service } = makeService(verify, logger);
+    const auditRowsBefore = await countAuditRows();
     const input = signedInput({ event: "customeridentification.success", data: { customer_code: "generated_" + randomUUID() } });
     expect(await service.handle(input)).toEqual({ status: 200, outcome: "ignored" });
     expect(verify).not.toHaveBeenCalled();
     expect(logger).toHaveBeenCalledTimes(1);
     expect(logger.mock.calls[0]?.[0]).toBe("event_type=customeridentification.success body_sha256=" + hashPaystackWebhookBody(input.rawBody));
+    expect(await countAuditRows()).toBe(auditRowsBefore);
   });
 
   it("rejects a verification response whose provider status is not successful", async () => {
@@ -222,6 +229,7 @@ describe("Paystack webhook money-in processing", () => {
     const logger = vi.fn();
     const verify = vi.fn(async () => { throw new Error("must not verify"); });
     const { service } = makeService(verify, logger);
+    const auditRowsBefore = await countAuditRows();
     const input = signedInput({ event: "dedicatedaccount.assign.success", data: { customer: { id: randomUUID() } } });
     const result = await service.handle(input);
     expect(result).toEqual({ status: 200, outcome: "ignored" });
@@ -230,17 +238,20 @@ describe("Paystack webhook money-in processing", () => {
     expect(logger.mock.calls[0]?.[0]).toBe(
       `event_type=dedicatedaccount.assign.success body_sha256=${hashPaystackWebhookBody(input.rawBody)}`
     );
+    expect(await countAuditRows()).toBe(auditRowsBefore);
   });
 
   it("acknowledges a signed charge.success with a missing reference without creating an audit row", async () => {
     const logger = vi.fn();
     const { service } = makeService(vi.fn(async () => null), logger);
+    const auditRowsBefore = await countAuditRows();
     const input = signedInput({ event: "charge.success", data: { amount: 2500 } });
     expect(await service.handle(input)).toEqual({ status: 200, outcome: "ignored" });
     expect(logger).toHaveBeenCalledTimes(1);
     expect(logger.mock.calls[0]?.[0]).toBe(
       `event_type=charge.success body_sha256=${hashPaystackWebhookBody(input.rawBody)}`
     );
+    expect(await countAuditRows()).toBe(auditRowsBefore);
   });
 
   it("credits only the verified amount, stores safe fees, and records the ledger entry", async () => {
