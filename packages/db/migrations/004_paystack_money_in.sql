@@ -19,7 +19,9 @@ CREATE TABLE paystack_virtual_accounts (
   CONSTRAINT paystack_virtual_accounts_customer_code_nonempty_check
     CHECK (customer_code IS NULL OR length(btrim(customer_code)) > 0),
   CONSTRAINT paystack_virtual_accounts_account_number_check
-    CHECK (account_number IS NULL OR account_number ~ '^[0-9]{8,20}
+    CHECK (account_number IS NULL OR account_number ~ '^[0-9]{8,20}$'),
+  CONSTRAINT paystack_virtual_accounts_active_account_number_check
+    CHECK (status <> 'active' OR account_number IS NOT NULL)
 
 CREATE TABLE paystack_webhook_events (
   reference text PRIMARY KEY,
