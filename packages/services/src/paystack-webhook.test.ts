@@ -265,6 +265,14 @@ describe("Paystack webhook money-in processing", () => {
     expect((await readAudit(reference))?.fees_kobo).toBeNull();
   });
 
+  it("stores a negative provider fee as NULL without changing the gross wallet credit", async () => {
+    const destination = await createDestination();
+    const reference = `txn_${randomUUID()}`;
+    const { service } = makeService(async () => verified(reference, destination, { fees: -1 }));
+    expect(await service.handle(signedInput(chargeEvent(reference, 2500, destination.accountNumber)))).toEqual({ status: 200, outcome: "credited" });
+    expect(await readBalance(destination.walletId)).toBe(2500);
+    expect((await readAudit(reference))?.fees_kobo).toBeNull();
+  });
   it("returns needs_review without credit when the verification reference differs", async () => {
     const destination = await createDestination();
     const reference = `txn_${randomUUID()}`;
